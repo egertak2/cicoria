@@ -211,7 +211,7 @@ func TestRunOutputView(t *testing.T) {
 	}
 
 	// Opening a file leaves the output behind.
-	m.openFile("Makefile")
+	m.openFile(m.project(), "Makefile")
 	if m.view.output != nil {
 		t.Error("a file is shown as output")
 	}

@@ -263,18 +263,18 @@ func (m *Model) turnKey(key string) tea.Cmd {
 // openTurnFile shows a file a turn changed: its diff since the session
 // started, or the file itself.
 func (m *Model) openTurnFile(s *session.Session, path string, asDiff bool) {
-	if !asDiff {
-		m.showFile(path)
-		return
-	}
-	// The turn names the file as the agent does; its diff is taken in the
-	// repository it is in.
+	// The turn names the file as the agent does; it is opened, and its diff
+	// taken, in the repository it is in.
 	dir, base, rel := s.Dir, s.Base, path
 	for _, r := range repoList(s) {
 		if p, ok := s.In(r.Dir, path); ok {
 			dir, base, rel = r.Dir, r.Base, p
 			break
 		}
+	}
+	if !asDiff {
+		m.showFile(dir, rel)
+		return
 	}
 	m.view.dir, m.view.path, m.view.diff, m.view.commit = dir, rel, true, nil
 	m.view.output = nil

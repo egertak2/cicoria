@@ -227,11 +227,24 @@ func (m *Model) sessionsKey(key string) tea.Cmd {
 	return nil
 }
 
+// filesKey handles the keys of the files panel, after which the changes
+// follow the cursor to the repository it is in.
 func (m *Model) filesKey(key string) tea.Cmd {
+	cmd := m.treeKey(key)
+	if m.mode != modeWorkspace || m.focus != focusFiles {
+		return cmd
+	}
+	return tea.Batch(cmd, m.followTree())
+}
+
+func (m *Model) treeKey(key string) tea.Cmd {
 	if m.panelKey(key) {
 		return nil
 	}
 	row := m.tree().Selected()
+	// The row is named from the top of the panel; the changes, and what
+	// opens a file, from the top of the repository it is in.
+	path := m.fromTree(row.Path)
 	switch key {
 	case "j", "down":
 		m.tree().Move(1)
@@ -246,26 +259,27 @@ func (m *Model) filesKey(key string) tea.Cmd {
 	case "enter", "l", "right":
 		if row.Dir {
 			m.tree().SetOpen(key != "enter" || !row.Open)
-			if row.Ignored || !m.repo {
+			// What a directory outside a repository holds is read once open.
+			if row.Ignored || !m.repo || m.filesDir() != m.project() {
 				return m.refreshNow()
 			}
 		} else if row.Path != "" {
-			m.showFile(row.Path)
+			m.showFile(m.project(), path)
 		}
 	case "d":
-		if c, ok := m.change(row.Path); ok {
+		if c, ok := m.change(path); ok {
 			m.openDiff(c)
 		} else if row.Path != "" {
 			m.say(row.Path + " has no changes")
 		}
 	case "e":
 		if !row.Dir {
-			return m.edit(row.Path)
+			return m.edit(path)
 		}
 	case "o":
-		return m.open(row.Path)
+		return m.open(path)
 	case "@":
-		m.mention(m.project(), row.Path)
+		m.mention(m.project(), path)
 	case "i":
 		m.showIgnored = !m.showIgnored
 		if m.showIgnored {
@@ -297,7 +311,7 @@ func (m *Model) changesKey(key string) tea.Cmd {
 		}
 	case "v":
 		if path != "" {
-			m.openFile(path)
+			m.openFile(m.project(), path)
 		}
 	case "e":
 		return m.edit(path)
@@ -433,7 +447,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		}
 
 	case l.repos.contains(x, y):
-		if row := m.repoTop + y - l.repos.y - 1; isClick && row >= 0 && row < len(repoList(m.current())) && y > l.repos.y && y < l.repos.y+l.repos.h-1 {
+		if row := m.repoTop + y - l.repos.y - 1; isClick && row >= 0 && row < len(m.repoRows(m.current())) && y > l.repos.y && y < l.repos.y+l.repos.h-1 {
 			m.focus = focusRepos
 			return m.showRepo(row)
 		}
@@ -452,6 +466,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 		}
 		m.tree().Move(wheel)
+		return m.followTree()
 
 	case l.changes.contains(x, y):
 		if isClick {

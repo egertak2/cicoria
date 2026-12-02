@@ -243,9 +243,13 @@ func (m *Model) focusOther() tea.Cmd {
 // showProject points the side panels at the project of the session on
 // screen, emptying them until it has been read when it is another one.
 func (m *Model) showProject() tea.Cmd {
+	if m.filesDir() != m.shownTree {
+		m.shownTree = m.filesDir()
+		m.files, m.filesMore, m.loading = nil, false, true
+	}
 	if m.project() != m.shown {
 		m.shown = m.project()
-		m.files, m.filesMore, m.changes, m.repo, m.loading = nil, false, nil, false, true
+		m.changes, m.repo, m.loading = nil, false, true
 		m.branch = ""
 		m.changeCursor, m.changeTop = 0, 0
 	}
@@ -887,8 +891,12 @@ func (m *Model) choose(it ui.Item) tea.Cmd {
 	case sessionIn:
 		return m.askWorktree(v.a, v.dir, nil)
 	case string:
+		// The file is named from the top of the files panel; the changes
+		// follow it to its repository before it opens.
 		m.tree().Reveal(v)
-		m.showFile(v)
+		cmd := m.followTree()
+		m.showFile(m.project(), m.fromTree(v))
+		return cmd
 	}
 	return nil
 }

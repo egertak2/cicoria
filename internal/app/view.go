@@ -16,6 +16,7 @@ package app
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/henomis/cicoria/internal/agent"
+	"github.com/henomis/cicoria/internal/git"
 	"github.com/henomis/cicoria/internal/session"
 	"github.com/henomis/cicoria/internal/ui"
 )
@@ -109,7 +111,7 @@ func (m *Model) layout() layout {
 		l.sessions = rect{0, 0, left, sessionsH}
 		reposH := 0
 		if m.showsRepos() {
-			reposH = max(min(len(repoList(m.current()))+2, l.body.h/4), 3)
+			reposH = max(min(len(m.repoRows(m.current()))+2, l.body.h/4), 3)
 			l.repos = rect{0, sessionsH, left, reposH}
 		}
 		l.files = rect{0, sessionsH + reposH, left, l.body.h - sessionsH - reposH}
@@ -468,20 +470,35 @@ func (m *Model) renderFiles(r rect) []string {
 	}
 	tree.Top = ui.Window(cursor, tree.Top, height, total)
 
+	// The marks of every repository in the tree, named from its top: the
+	// one whose changes are shown as they are shown.
 	marks := map[string]string{}
 	dirty := map[string]bool{}
-	for _, c := range m.changes {
-		marks[c.Path] = c.Mark()
-		for dir := c.Path; strings.Contains(dir, "/"); {
-			dir = dir[:strings.LastIndex(dir, "/")]
-			dirty[dir] = true
+	markRepo := func(repo string, changes []git.Change) {
+		prefix, err := filepath.Rel(m.filesDir(), repo)
+		if err != nil || prefix != "." && !filepath.IsLocal(prefix) {
+			return
+		}
+		for _, c := range changes {
+			p := path.Join(filepath.ToSlash(prefix), c.Path)
+			marks[p] = c.Mark()
+			for dir := p; strings.Contains(dir, "/"); {
+				dir = dir[:strings.LastIndex(dir, "/")]
+				dirty[dir] = true
+			}
 		}
 	}
+	for repo, changes := range m.repoChanges {
+		if repo != m.project() {
+			markRepo(repo, changes)
+		}
+	}
+	markRepo(m.project(), m.changes)
 	var touched map[string]bool
 	if s := m.current(); s != nil {
 		touched = map[string]bool{}
 		for key := range s.Touched {
-			if p, ok := s.In(m.project(), key); ok {
+			if p, ok := m.inTree(s, key); ok {
 				touched[p] = true
 			}
 		}
@@ -527,7 +544,7 @@ func (m *Model) renderFiles(r rect) []string {
 	if len(rows) == 0 && !m.loading {
 		lines = []string{ui.Dim.Render(" no files")}
 	}
-	return ui.Box("Files · "+filepath.Base(m.project()), lines, r.w, r.h, focused)
+	return ui.Box("Files · "+filepath.Base(m.filesDir()), lines, r.w, r.h, focused)
 }
 
 func (m *Model) renderChanges(r rect) []string {

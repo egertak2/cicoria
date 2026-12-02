@@ -62,10 +62,14 @@ type Session struct {
 	// the one of Dir: those its agent changed files in, and those the user
 	// added. Each counts its changes from the commit it was on then.
 	Repos []Repo
-	// Shown is the directory whose files and changes the side panels show:
-	// Dir, or the top of one of Repos. Empty means Dir. It is not
+	// Shown is the directory whose changes and commits the side panels
+	// show: Dir, or the top of one of Repos. Empty means Dir. It is not
 	// remembered.
 	Shown string
+	// Browse is the one of Repos outside Dir whose files the files panel
+	// shows, picked in the repositories panel. Empty means Dir, whose tree
+	// holds the others. It is not remembered.
+	Browse string
 	// Uncommitted narrows the changes shown to what is not committed. It
 	// starts as the settings say.
 	Uncommitted bool
@@ -459,6 +463,9 @@ func (s *Session) RemoveRepo(dir string) {
 	s.Repos = slices.Delete(s.Repos, i, i+1)
 	if s.Shown == dir {
 		s.Shown = ""
+	}
+	if s.Browse == dir {
+		s.Browse = ""
 	}
 }
 

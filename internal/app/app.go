@@ -130,11 +130,15 @@ type Model struct {
 	sessionCursor int
 	sessionTop    int
 	// repoCursor is the row of the repositories panel under the cursor, and
-	// repoCounts how many files each repository of the session on screen
-	// has changed, by its directory.
-	repoCursor int
-	repoTop    int
-	repoCounts map[string]int
+	// repoChanges the changed files of each repository of the session on
+	// screen, by its directory, when it has more than one.
+	repoCursor  int
+	repoTop     int
+	repoChanges map[string][]git.Change
+	// shownTree is the directory the files panel was read from, which is
+	// the session's own even while the changes are those of a repository
+	// inside it.
+	shownTree string
 	// homes is the top of the work tree of each session directory, or
 	// empty when it is in none, as learnt while looking for repositories.
 	homes map[string]string
@@ -327,9 +331,11 @@ type (
 		commit string
 		branch string
 		repo   bool
-		// counts is how many files each repository of the session has
-		// changed, by directory, when it has more than one.
-		counts map[string]int
+		// tree is the directory the files were read from.
+		tree string
+		// others are the changed files of the other repositories of the
+		// session, by directory, when it has more than one.
+		others map[string][]git.Change
 	}
 	// submitMsg is the time to press enter on a message that was pasted to
 	// an agent.
@@ -492,10 +498,24 @@ func (m *Model) project() string {
 	return m.dir
 }
 
-// tree returns the file tree of the project on screen. Each project keeps
-// its own, so that open folders survive switching back and forth.
+// filesDir returns the directory the files panel shows: the session's own,
+// whose tree holds the repositories inside it, or the one of its
+// repositories outside it picked in the repositories panel.
+func (m *Model) filesDir() string {
+	s := m.current()
+	if s == nil {
+		return m.dir
+	}
+	if s.Browse != "" && s.RepoOf(s.Browse) == s.Browse {
+		return s.Browse
+	}
+	return s.Dir
+}
+
+// tree returns the file tree of the directory the files panel shows. Each
+// keeps its own, so that open folders survive switching back and forth.
 func (m *Model) tree() *ui.Tree {
-	dir := m.project()
+	dir := m.filesDir()
 	if m.trees[dir] == nil {
 		m.trees[dir] = ui.NewTree()
 	}
@@ -704,24 +724,25 @@ func (m *Model) refresh() tea.Cmd {
 	}
 	m.refreshing = true
 	dir, base, since, commit := m.project(), m.reviewBase(), m.sessionBase(), m.commit
+	tree := m.filesDir()
 	// What an ignored directory, or one outside a repository, holds is only
 	// read while it is open.
 	ignored, open := m.showIgnored, m.tree().Open()
 	others := m.otherRepos()
 	return func() tea.Msg {
-		msg := refreshMsg{dir: dir, base: base, since: since, commit: commit}
+		msg := refreshMsg{dir: dir, tree: tree, base: base, since: since, commit: commit}
 		if len(others) > 0 {
-			msg.counts = map[string]int{}
+			msg.others = map[string][]git.Change{}
 			for _, r := range others {
-				if n, ok := git.Count(r.Dir, r.Base); ok {
-					msg.counts[r.Dir] = n
+				if changes, ok := git.Changed(r.Dir, r.Base); ok {
+					msg.others[r.Dir] = changes
 				}
 			}
 		}
-		msg.files, msg.more, _ = git.Files(dir, open)
+		msg.files, msg.more, _ = git.Files(tree, open)
 		if ignored {
 			var more bool
-			msg.ignored, more = git.Ignored(dir, open)
+			msg.ignored, more = git.Ignored(tree, open)
 			msg.more = msg.more || more
 		}
 		if base != "" && !git.Exists(dir, base) {
@@ -936,7 +957,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.refreshing = false
 		// A look at a project that is no longer on screen is of no use, and
 		// the one that is on screen has not been looked at yet.
-		if msg.dir != m.project() || msg.base != m.reviewBase() || msg.since != m.sessionBase() || msg.commit != m.commit || m.stale {
+		if msg.dir != m.project() || msg.tree != m.filesDir() || msg.base != m.reviewBase() || msg.since != m.sessionBase() || msg.commit != m.commit || m.stale {
 			m.stale = false
 			return m.refresh()
 		}
@@ -946,7 +967,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			m.save()
 			m.say("the commit " + s.Name + " started from is gone: showing what is not committed")
 		}
-		m.applyRefresh(msg)
+		return m.applyRefresh(msg)
 
 	case openedMsg:
 		m.say(msg.err.Error())
@@ -1112,10 +1133,14 @@ func (m *Model) handleTick(now time.Time) tea.Cmd {
 	return tea.Batch(ready...)
 }
 
-func (m *Model) applyRefresh(msg refreshMsg) {
+func (m *Model) applyRefresh(msg refreshMsg) tea.Cmd {
 	m.loading = false
 	m.files, m.filesMore, m.ignored = msg.files, msg.more, msg.ignored
+	// The changes follow the cursor of the files panel, once there is a
+	// tree to have a cursor in.
+	first := len(m.tree().Rows()) == 0
 	m.tree().SetFiles(msg.files, msg.ignored)
+	m.shownTree = msg.tree
 	m.repo = msg.repo
 	m.changesBase, m.commits, m.branch = msg.base, msg.commits, msg.branch
 	if msg.lost {
@@ -1138,9 +1163,9 @@ func (m *Model) applyRefresh(msg refreshMsg) {
 		}
 	}
 	m.changeCursor = max(min(m.changeCursor, len(m.changes)-1), 0)
-	m.repoCounts = msg.counts
-	if m.repoCounts != nil && msg.repo && msg.commit == "" {
-		m.repoCounts[msg.dir] = len(msg.changes)
+	m.repoChanges = msg.others
+	if m.repoChanges != nil && msg.repo && msg.commit == "" {
+		m.repoChanges[msg.dir] = msg.changes
 	}
 
 	// A file the agent changed that is no longer among the changes, as one
@@ -1157,6 +1182,10 @@ func (m *Model) applyRefresh(msg refreshMsg) {
 			}
 		}
 	}
+	if first {
+		return m.syncTree()
+	}
+	return nil
 }
 
 // applyLog takes a fresh list of the commits, keeping the cursor on the same

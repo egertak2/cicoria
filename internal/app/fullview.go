@@ -170,21 +170,23 @@ func (m *Model) commitViewKey(key string) bool {
 
 // showFile shows a file the way it reads best: a Markdown one rendered,
 // unless the user asked for its text.
-func (m *Model) showFile(path string) {
+// showFile shows a file the way it reads best: a Markdown one rendered,
+// unless the user asked for its text. path is from the top of dir.
+func (m *Model) showFile(dir, path string) {
 	if ui.IsMarkdown(path) && !m.view.raw {
-		m.openRendered(path)
+		m.openRendered(dir, path)
 	} else {
-		m.openFile(path)
+		m.openFile(dir, path)
 	}
 }
 
 // openRendered shows a Markdown file as the document it describes. One
 // that cannot be read whole is shown as text.
-func (m *Model) openRendered(path string) {
-	m.view.dir = m.project()
+func (m *Model) openRendered(dir, path string) {
+	m.view.dir = dir
 	text, size, problem := m.fileText(path)
 	if problem != "" || size > maxFile {
-		m.openFile(path)
+		m.openFile(dir, path)
 		return
 	}
 	m.view.path, m.view.diff, m.view.rendered, m.view.commit = path, false, true, nil
@@ -202,8 +204,8 @@ func (m *Model) openRendered(path string) {
 }
 
 // openFile shows the text of a file on the whole screen.
-func (m *Model) openFile(path string) {
-	m.view.dir, m.view.path, m.view.diff, m.view.commit = m.project(), path, false, nil
+func (m *Model) openFile(dir, path string) {
+	m.view.dir, m.view.path, m.view.diff, m.view.commit = dir, path, false, nil
 	m.view.output = nil
 	m.view.rendered, m.view.spans = false, nil
 	m.view.pager.Title, m.view.pager.Wrap = path, m.view.wrap
@@ -483,9 +485,9 @@ func (m *Model) reloadView() {
 	} else if c, ok := m.change(m.view.path); m.view.diff && ok {
 		m.openDiff(c)
 	} else if m.view.rendered {
-		m.openRendered(m.view.path)
+		m.openRendered(m.view.dir, m.view.path)
 	} else {
-		m.openFile(m.view.path)
+		m.openFile(m.view.dir, m.view.path)
 	}
 	m.view.pager.Top, m.view.pager.Wrap = top, wrap
 	m.view.pager.Slide(left)
@@ -495,7 +497,7 @@ func (m *Model) reloadView() {
 // toggleView switches between a file and its diff.
 func (m *Model) toggleView() {
 	if m.view.diff {
-		m.openFile(m.view.path)
+		m.openFile(m.view.dir, m.view.path)
 		return
 	}
 	if c, ok := m.change(m.view.path); ok {
@@ -515,9 +517,9 @@ func (m *Model) toggleRendered() {
 	line := m.fileLine()
 	m.view.raw = m.view.rendered
 	if m.view.rendered {
-		m.openFile(m.view.path)
+		m.openFile(m.view.dir, m.view.path)
 	} else {
-		m.openRendered(m.view.path)
+		m.openRendered(m.view.dir, m.view.path)
 	}
 
 	at := line - 1
@@ -569,7 +571,7 @@ func (m *Model) stepView(dir int) {
 	if m.view.diff {
 		m.openDiff(m.changes[i])
 	} else {
-		m.openFile(m.changes[i].Path)
+		m.openFile(m.project(), m.changes[i].Path)
 	}
 }
 
