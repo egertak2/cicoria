@@ -614,3 +614,28 @@ func TestLogAndCommits(t *testing.T) {
 		t.Errorf("nothing since HEAD: %v %+v", err, log)
 	}
 }
+
+// Count tells as many files as Status lists, in both views.
+func TestCount(t *testing.T) {
+	dir := repo(t)
+	base, _ := Head(dir)
+	writeFile(t, dir, "kept.txt", "one\ntwo\nthree\nfour\n")
+	writeFile(t, dir, "new.txt", "new\n")
+	gitCmd(t, dir, "add", "kept.txt")
+	gitCmd(t, dir, "commit", "-q", "-m", "more")
+	writeFile(t, dir, "gone.txt", "changed\n")
+
+	for _, b := range []string{"", base} {
+		changes, err := Status(dir, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, ok := Count(dir, b)
+		if !ok || n != len(changes) {
+			t.Errorf("base %q: count %d, status %d: %v", b, n, len(changes), changes)
+		}
+	}
+	if _, ok := Count(t.TempDir(), ""); ok {
+		t.Error("a count outside a repository")
+	}
+}

@@ -267,22 +267,31 @@ func (m *Model) openTurnFile(s *session.Session, path string, asDiff bool) {
 		m.showFile(path)
 		return
 	}
-	m.view.dir, m.view.path, m.view.diff, m.view.commit = s.Dir, path, true, nil
+	// The turn names the file as the agent does; its diff is taken in the
+	// repository it is in.
+	dir, base, rel := s.Dir, s.Base, path
+	for _, r := range repoList(s) {
+		if p, ok := s.In(r.Dir, path); ok {
+			dir, base, rel = r.Dir, r.Base, p
+			break
+		}
+	}
+	m.view.dir, m.view.path, m.view.diff, m.view.commit = dir, rel, true, nil
 	m.view.output = nil
 	m.view.plain, m.view.refs = nil, nil
 	m.view.rendered, m.view.spans = false, nil
 	m.view.pager.Title, m.view.pager.Wrap = path, m.view.wrap
 	m.mode = modeView
 
-	c := git.Change{Path: path}
-	if changes, err := git.Status(s.Dir, s.Base); err == nil {
+	c := git.Change{Path: rel}
+	if changes, err := git.Status(dir, base); err == nil {
 		for _, ch := range changes {
-			if ch.Path == path {
+			if ch.Path == rel {
 				c = ch
 			}
 		}
 	}
-	diff, err := git.Diff(s.Dir, c, s.Base)
+	diff, err := git.Diff(dir, c, base)
 	switch {
 	case err != nil:
 		m.view.pager.SetContent([]string{ui.Bad.Render(err.Error())}, nil)

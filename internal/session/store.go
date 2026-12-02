@@ -42,6 +42,8 @@ type Saved struct {
 	Base string `json:"base,omitempty"`
 	// Worktree is the git worktree that was made for the session, if any.
 	Worktree string `json:"worktree,omitempty"`
+	// Repos are the other repositories the session works in.
+	Repos []Repo `json:"repos,omitempty"`
 	// Port is the first of the ports the session has to itself.
 	Port int `json:"port,omitempty"`
 	// Notes are the remarks on code not yet sent to the agent.

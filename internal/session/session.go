@@ -58,6 +58,14 @@ type Session struct {
 	// Port is the first of the ports the session has to itself, or 0 when
 	// it has none.
 	Port int
+	// Repos are the other git repositories the session works in, next to
+	// the one of Dir: those its agent changed files in, and those the user
+	// added. Each counts its changes from the commit it was on then.
+	Repos []Repo
+	// Shown is the directory whose files and changes the side panels show:
+	// Dir, or the top of one of Repos. Empty means Dir. It is not
+	// remembered.
+	Shown string
 	// Uncommitted narrows the changes shown to what is not committed. It
 	// starts as the settings say.
 	Uncommitted bool
@@ -122,6 +130,16 @@ type Session struct {
 
 	lastInput  time.Time
 	lastOutput time.Time
+}
+
+// Repo is a git repository a session works in besides the one of its
+// directory.
+type Repo struct {
+	// Dir is the top of the repository's work tree.
+	Dir string `json:"dir"`
+	// Base is the commit the work tree was on when it joined the session:
+	// what its changes are counted from. Empty counts from nothing.
+	Base string `json:"base,omitempty"`
 }
 
 // Message is one message of a queue.
@@ -341,10 +359,142 @@ func (s *Session) Apply(u agent.Update, active bool, now time.Time) {
 		s.Conversation = u.Conversation
 	}
 	if u.File != "" {
-		if rel, err := filepath.Rel(s.Dir, u.File); err == nil && filepath.IsLocal(rel) {
-			s.Touched[rel] = now
+		s.Touch(u.File, now)
+	}
+}
+
+// Touch records that the agent changed a file, given by its absolute path,
+// when it is in the session's directory or in one of its repositories. It
+// reports whether it was.
+func (s *Session) Touch(file string, at time.Time) bool {
+	key, ok := s.keyOf(file)
+	if ok && at.After(s.Touched[key]) {
+		s.Touched[key] = at
+	}
+	return ok
+}
+
+// keyOf returns the name a file, given by its absolute path, is known by in
+// Touched, Read and Notes: its path relative to Dir. A file of one of Repos
+// outside Dir has a path that climbs out of it, as the agent, working in
+// Dir, would name it.
+func (s *Session) keyOf(file string) (string, bool) {
+	if rel, err := filepath.Rel(s.Dir, file); err == nil && filepath.IsLocal(rel) {
+		return rel, true
+	}
+	if repo := s.RepoOf(file); repo != "" {
+		if rel, err := filepath.Rel(s.Dir, file); err == nil {
+			return rel, true
 		}
 	}
+	return "", false
+}
+
+// Key returns the name of a file in Touched, Read and Notes, given by its
+// path relative to dir: Dir, or the top of one of Repos.
+func (s *Session) Key(dir, path string) string {
+	if dir == s.Dir || dir == "" {
+		return path
+	}
+	rel, err := filepath.Rel(s.Dir, filepath.Join(dir, path))
+	if err != nil {
+		return path
+	}
+	return rel
+}
+
+// In returns the path relative to dir of the file a key of Touched, Read or
+// Notes names, and whether the file is under dir. dir is Dir or the top of
+// one of Repos.
+func (s *Session) In(dir, key string) (string, bool) {
+	if dir == s.Dir || dir == "" {
+		return key, filepath.IsLocal(key) && s.RepoOf(filepath.Join(s.Dir, key)) == ""
+	}
+	rel, err := filepath.Rel(dir, filepath.Join(s.Dir, key))
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+// RepoOf returns the top of the one of Repos a file, given by its absolute
+// path, is in, the deepest when they nest, or nothing.
+func (s *Session) RepoOf(file string) string {
+	best := ""
+	for _, r := range s.Repos {
+		if rel, err := filepath.Rel(r.Dir, file); err == nil && (rel == "." || filepath.IsLocal(rel)) && len(r.Dir) > len(best) {
+			best = r.Dir
+		}
+	}
+	return best
+}
+
+// AddRepo adds a repository to the session, counted from base. It reports
+// false when the session has it already.
+func (s *Session) AddRepo(dir, base string) bool {
+	if dir == "" || slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Dir == dir }) {
+		return false
+	}
+	s.Repos = append(s.Repos, Repo{Dir: dir, Base: base})
+	return true
+}
+
+// RemoveRepo drops one of Repos, and what is known of the files the agent
+// changed in it. The side panels go back to Dir when they showed it.
+func (s *Session) RemoveRepo(dir string) {
+	i := slices.IndexFunc(s.Repos, func(r Repo) bool { return r.Dir == dir })
+	if i < 0 {
+		return
+	}
+	var gone []string
+	for key := range s.Touched {
+		if s.RepoOf(filepath.Join(s.Dir, key)) == dir {
+			gone = append(gone, key)
+		}
+	}
+	for _, key := range gone {
+		delete(s.Touched, key)
+		delete(s.Read, key)
+	}
+	s.Repos = slices.Delete(s.Repos, i, i+1)
+	if s.Shown == dir {
+		s.Shown = ""
+	}
+}
+
+// Project returns the directory the side panels show for the session: Dir,
+// or the top of one of Repos.
+func (s *Session) Project() string {
+	if s.Shown != "" && slices.ContainsFunc(s.Repos, func(r Repo) bool { return r.Dir == s.Shown }) {
+		return s.Shown
+	}
+	return s.Dir
+}
+
+// ProjectBase returns the commit the changes of the shown project are
+// counted from.
+func (s *Session) ProjectBase() string {
+	if p := s.Project(); p != s.Dir {
+		for _, r := range s.Repos {
+			if r.Dir == p {
+				return r.Base
+			}
+		}
+	}
+	return s.Base
+}
+
+// SetProjectBase changes the commit the changes of the shown project are
+// counted from.
+func (s *Session) SetProjectBase(base string) {
+	p := s.Project()
+	for i := range s.Repos {
+		if s.Repos[i].Dir == p {
+			s.Repos[i].Base = base
+			return
+		}
+	}
+	s.Base = base
 }
 
 // MarkRead records that the user opened the diff of a file.

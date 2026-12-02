@@ -71,6 +71,8 @@ func init() {
 		{"z", "Hold: pause queues, notifications and the web cockpit", (*Model).startHold, false},
 		{"v", "Web cockpit: share sessions with a phone or a browser…", (*Model).askWeb, false},
 		{"s", "Focus sessions", func(m *Model) tea.Cmd { return m.setFocus(focusSessions) }, false},
+		{"R", "Focus the repositories of the session", func(m *Model) tea.Cmd { return m.setFocus(focusRepos) }, false},
+		{"A", "Add a repository to the session…", (*Model).askAddRepo, false},
 		{"f", "Focus files", func(m *Model) tea.Cmd { return m.setFocus(focusFiles) }, false},
 		{"g", "Focus changes", func(m *Model) tea.Cmd { return m.setFocus(focusChanges) }, false},
 		{"l", "Focus commits", func(m *Model) tea.Cmd { return m.setFocus(focusCommits) }, false},
@@ -291,16 +293,23 @@ func (m *Model) setFocus(f focus) tea.Cmd {
 		switch {
 		case s == nil:
 			m.say(errNoSession.Error())
-		case s.Base == "" || !m.repo:
+		case s.ProjectBase() == "" || !m.repo:
 			m.say("this session has no commit to count its changes from")
 		default:
 			m.say("no commits since " + s.Name + " started")
 		}
 		return nil
 	}
+	if f == focusRepos && !m.showsRepos() {
+		m.say("this session works in one repository: " + m.cfg.Prefix + " A adds another")
+		return nil
+	}
 	m.focus = f
 	if f == focusSessions {
 		m.sessionCursor = m.active
+	}
+	if f == focusRepos {
+		m.repoCursor = m.shownRepo()
 	}
 	return nil
 }
@@ -1057,12 +1066,12 @@ func (m *Model) rebase() tea.Cmd {
 		m.say(errNoSession.Error())
 		return nil
 	}
-	head, ok := git.Head(s.Dir)
+	head, ok := git.Head(s.Project())
 	if !ok {
 		m.say("no commit to count from")
 		return nil
 	}
-	s.Base = head
+	s.SetProjectBase(head)
 	m.commit = ""
 	m.save()
 	m.say("changes of " + s.Name + " are counted from here")
@@ -1070,12 +1079,14 @@ func (m *Model) rebase() tea.Cmd {
 }
 
 // mention types a reference to a file at the prompt of the agent on screen.
-func (m *Model) mention(path string) {
+func (m *Model) mention(dir, path string) {
 	s := m.current()
 	if path == "" || s == nil || s.Term == nil || s.Status == agent.Exited {
 		return
 	}
-	s.Term.Type(s.Adapter.Mention(path))
+	// The agent works in the session's directory, which a file of another
+	// of its repositories is named from.
+	s.Term.Type(s.Adapter.Mention(s.Key(dir, path)))
 	m.focus = focusAgent
 }
 

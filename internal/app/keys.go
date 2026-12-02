@@ -154,6 +154,8 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	switch m.focus {
 	case focusSessions:
 		return m.sessionsKey(key)
+	case focusRepos:
+		return m.reposKey(key)
 	case focusFiles:
 		return m.filesKey(key)
 	case focusChanges:
@@ -178,7 +180,11 @@ func (m *Model) panelKey(key string) bool {
 		l := m.layout()
 		var round []focus
 		if l.left {
-			round = append(round, focusSessions, focusFiles)
+			round = append(round, focusSessions)
+			if l.repos.h > 0 {
+				round = append(round, focusRepos)
+			}
+			round = append(round, focusFiles)
 		}
 		if l.right {
 			round = append(round, focusChanges)
@@ -259,7 +265,7 @@ func (m *Model) filesKey(key string) tea.Cmd {
 	case "o":
 		return m.open(row.Path)
 	case "@":
-		m.mention(row.Path)
+		m.mention(m.project(), row.Path)
 	case "i":
 		m.showIgnored = !m.showIgnored
 		if m.showIgnored {
@@ -298,10 +304,10 @@ func (m *Model) changesKey(key string) tea.Cmd {
 	case "o":
 		return m.open(path)
 	case "@":
-		m.mention(path)
+		m.mention(m.project(), path)
 	case "s":
 		// Everything since the session started, or what is not committed.
-		if s := m.current(); s != nil && s.Base != "" {
+		if s := m.current(); s != nil && s.ProjectBase() != "" {
 			s.Uncommitted = !s.Uncommitted
 			m.commit = ""
 			if s.Uncommitted {
@@ -424,6 +430,12 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			cmd := m.switchTo(row)
 			m.focus = focusSessions
 			return cmd
+		}
+
+	case l.repos.contains(x, y):
+		if row := m.repoTop + y - l.repos.y - 1; isClick && row >= 0 && row < len(repoList(m.current())) && y > l.repos.y && y < l.repos.y+l.repos.h-1 {
+			m.focus = focusRepos
+			return m.showRepo(row)
 		}
 
 	case l.meter.contains(x, y):

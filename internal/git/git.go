@@ -243,6 +243,32 @@ func Status(dir, base string) ([]Change, error) {
 	return changes, nil
 }
 
+// Count returns how many files Status would list for the same dir and base,
+// without counting their lines: cheap enough for a repository that is not
+// on screen. It reports false outside a repository.
+func Count(dir, base string) (int, bool) {
+	out, err := run(dir, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return 0, false
+	}
+	paths := map[string]bool{}
+	for _, c := range parseStatus(out) {
+		if base == "" || c.Untracked() {
+			paths[c.Path] = true
+		}
+	}
+	if base != "" {
+		out, err := run(dir, "diff", "--name-status", "-z", base, "--no-renames")
+		if err != nil {
+			return 0, false
+		}
+		for _, c := range parseNameStatus(out) {
+			paths[c.Path] = true
+		}
+	}
+	return len(paths), true
+}
+
 // count fills in the line counts of changes taken against a commit, or two,
 // and makes their paths relative to dir, sorted.
 func count(dir, root string, changes []Change, against []string) {

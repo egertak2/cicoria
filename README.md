@@ -140,6 +140,14 @@ A `teardown` in the same settings runs in a worktree before cicoria removes it, 
 
 Each session has 10 ports of its own, so that the dev servers of two worktrees do not fight over one: the first is in `CICORIA_PORT`, for the agent and for the setup of its worktree, which can write it where the project reads its port. Sessions take ranges from 20000 up, skipping one where a program listens already, and a session keeps its range after a restart. `port_base` and `ports_per_session` change that, and `port_base = 0` gives sessions no ports.
 
+### More than one repository
+
+A session can work in several git repositories: one agent that changes a service and the build that packages it, or a directory that holds the clones of one piece of work. When its agent changes a file in a repository other than the one of the session's directory, that repository joins the session, counted from the commit it was on then; `ctrl+a A` adds one by hand. With `scan_repos = true` in the settings, a session opened on a directory that is in no repository but holds some, such as the clones of one piece of work, has them from the start, and shows the first.
+
+A session with more than one repository has a repositories panel under the sessions: its own directory first, then the others, each with how many files it has changed and, after a `•`, how many of those you have not opened. `enter` or a click on one points the files, changes and commits panels at it, and `s`, `ctrl+a h`, diffs and notes then work on that repository. `a` adds a repository and `x` takes one out of the session, leaving its files as they are; `ctrl+a R` goes to the panel.
+
+The agent works in the session's directory, so notes and `@` name a file of another repository by its path from there, such as `../build/Dockerfile:8`. Repositories are remembered with the session. The board, the timeline's commits and the web cockpit still look at the session's own directory only.
+
 ### Two sessions on screen
 
 `ctrl+a -` splits the agent pane in two: the session on screen stays above, and the one you pick is shown below it. `ctrl+a tab`, or a click in the other pane, moves the keys from one to the other; the pane that has them is the one with the lit border, and the side panels show its project. Going to a session (`ctrl+a n`, `p`, `1`-`9`) puts it in the pane that has the keys, or moves the keys when it is already in the other one. The wheel scrolls the pane it is over.
@@ -335,6 +343,7 @@ right_panel = true       # false opens with changes and the queue hidden; ctrl+a
 changes = "uncommitted"  # "session" opens on everything a session changed since it started
 ignored_files = true     # false opens with the files git ignores left out of the files panel
 close_on_exit = true     # false keeps a session whose agent has exited, to restart or close by hand
+scan_repos = false       # true takes the repositories right inside a session's directory, when it is in none, into the session
 animations = true        # ASCII art when cicoria opens and quits, and a session is created or closed
 agent_messages = true    # false gives agents no tools to message other sessions
 web_address = "0.0.0.0:0"  # where the web cockpit listens: every address, a free port; "127.0.0.1:0" keeps it to this machine

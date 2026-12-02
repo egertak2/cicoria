@@ -45,7 +45,7 @@ type layout struct {
 	// sessions, files, changes and queue are the side panels, borders
 	// included. queue is empty unless the session on screen has messages
 	// waiting.
-	sessions, files, changes, log, queue rect
+	sessions, repos, files, changes, log, queue rect
 	// meter is the brain fry meter, under the files; empty when hidden.
 	meter rect
 	// agentBox is the agent pane with its border; agent is the terminal
@@ -107,7 +107,12 @@ func (m *Model) layout() layout {
 	if l.left {
 		sessionsH := max(min(len(m.sessions)+2, l.body.h/2), 3)
 		l.sessions = rect{0, 0, left, sessionsH}
-		l.files = rect{0, sessionsH, left, l.body.h - sessionsH}
+		reposH := 0
+		if m.showsRepos() {
+			reposH = max(min(len(repoList(m.current()))+2, l.body.h/4), 3)
+			l.repos = rect{0, sessionsH, left, reposH}
+		}
+		l.files = rect{0, sessionsH + reposH, left, l.body.h - sessionsH - reposH}
 		if m.cfg.Health.Meter && l.files.h >= meterH+3 {
 			l.files.h -= meterH
 			l.meter = rect{0, l.body.h - meterH, left, meterH}
@@ -238,7 +243,11 @@ func (m *Model) renderWorkspace(l layout) []string {
 	}
 	rows := agentRows
 	if l.left {
-		left := append(m.renderSessions(l.sessions), m.renderFiles(l.files)...)
+		left := m.renderSessions(l.sessions)
+		if l.repos.h > 0 {
+			left = append(left, m.renderRepos(l.repos)...)
+		}
+		left = append(left, m.renderFiles(l.files)...)
 		if l.meter.h > 0 {
 			left = append(left, m.renderMeter(l.meter)...)
 		}
@@ -471,8 +480,10 @@ func (m *Model) renderFiles(r rect) []string {
 	var touched map[string]bool
 	if s := m.current(); s != nil {
 		touched = map[string]bool{}
-		for p := range s.Touched {
-			touched[p] = true
+		for key := range s.Touched {
+			if p, ok := s.In(m.project(), key); ok {
+				touched[p] = true
+			}
 		}
 	}
 
@@ -537,7 +548,7 @@ func (m *Model) renderChanges(r rect) []string {
 		// A file the agent changed since its diff was last opened has a dot
 		// between its mark and its name.
 		gap := " "
-		if s := m.current(); s != nil && m.commit == "" && s.Unread(c.Path) {
+		if s := m.current(); s != nil && m.commit == "" && s.Unread(s.Key(m.project(), c.Path)) {
 			gap = ui.Accent.Render("•")
 		}
 		// Long paths lose their start, not the file name.
@@ -562,7 +573,7 @@ func (m *Model) renderChanges(r rect) []string {
 	}
 	// How many commits the changes span, when they are counted from where
 	// the session started, or the one commit they are narrowed to.
-	if s := m.current(); !m.loading && m.repo && s != nil && s.Base != "" && !s.Uncommitted {
+	if s := m.current(); !m.loading && m.repo && s != nil && s.ProjectBase() != "" && !s.Uncommitted {
 		switch {
 		case m.commit != "":
 			title += " · " + m.shortCommit()
@@ -575,7 +586,7 @@ func (m *Model) renderChanges(r rect) []string {
 	unread := 0
 	for _, c := range m.changes {
 		// Narrowed to a commit, a diff marks nothing read: no file is unread.
-		if s := m.current(); s != nil && !m.loading && m.commit == "" && s.Unread(c.Path) {
+		if s := m.current(); s != nil && !m.loading && m.commit == "" && s.Unread(s.Key(m.project(), c.Path)) {
 			unread++
 		}
 	}
@@ -589,7 +600,7 @@ func (m *Model) renderChanges(r rect) []string {
 // since the session started.
 func (m *Model) showsLog() bool {
 	s := m.current()
-	return s != nil && s.Base != "" && m.repo && !m.loading && len(m.log) > 0
+	return s != nil && s.ProjectBase() != "" && m.repo && !m.loading && len(m.log) > 0
 }
 
 // shortCommit names the commit the changes are narrowed to.
@@ -785,6 +796,8 @@ func (m *Model) panelHint() string {
 	switch m.focus {
 	case focusSessions:
 		return "enter go · , rename · r restart · x close · c new · esc back"
+	case focusRepos:
+		return "enter show · a add · x remove · esc back"
 	case focusFiles:
 		return "enter open · d diff · e edit · o open · @ mention · i ignored · esc back"
 	case focusChanges:

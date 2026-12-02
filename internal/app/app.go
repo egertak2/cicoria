@@ -63,6 +63,7 @@ type focus int
 const (
 	focusAgent focus = iota
 	focusSessions
+	focusRepos
 	focusFiles
 	focusChanges
 	focusCommits
@@ -128,10 +129,22 @@ type Model struct {
 	// of the session on screen; shown is the directory they were read from.
 	sessionCursor int
 	sessionTop    int
-	trees         map[string]*ui.Tree
-	shown         string
-	loading       bool
-	files         []string
+	// repoCursor is the row of the repositories panel under the cursor, and
+	// repoCounts how many files each repository of the session on screen
+	// has changed, by its directory.
+	repoCursor int
+	repoTop    int
+	repoCounts map[string]int
+	// homes is the top of the work tree of each session directory, or
+	// empty when it is in none, as learnt while looking for repositories.
+	homes map[string]string
+	// scanned holds the sessions whose directory was looked into for
+	// repositories in this run, by ID.
+	scanned map[string]bool
+	trees   map[string]*ui.Tree
+	shown   string
+	loading bool
+	files   []string
 	// filesMore says files or ignored stopped at the cap of git.
 	filesMore bool
 	// ignored are the files git ignores, listed when showIgnored is set.
@@ -314,6 +327,9 @@ type (
 		commit string
 		branch string
 		repo   bool
+		// counts is how many files each repository of the session has
+		// changed, by directory, when it has more than one.
+		counts map[string]int
 	}
 	// submitMsg is the time to press enter on a message that was pasted to
 	// an agent.
@@ -402,7 +418,7 @@ func New(cfg config.Config, dir string, dark, agreed bool) (*Model, error) {
 			}
 			s := session.New(saved.ID, saved.Name, sdir, a)
 			s.Conversation, s.Base, s.Notes = saved.Conversation, saved.Base, saved.Notes
-			s.Worktree = saved.Worktree
+			s.Worktree, s.Repos = saved.Worktree, saved.Repos
 			// A session keeps its ports, unless the settings changed since.
 			if m.ownPorts(saved.Port) {
 				s.Port = saved.Port
@@ -471,7 +487,7 @@ func (m *Model) newName(a agent.Adapter, free func(name string) bool) string {
 // file and change panels show.
 func (m *Model) project() string {
 	if s := m.current(); s != nil {
-		return s.Dir
+		return s.Project()
 	}
 	return m.dir
 }
@@ -572,7 +588,7 @@ func (m *Model) save() {
 		}
 		st.Sessions = append(st.Sessions, session.Saved{
 			ID: s.ID, Name: s.Name, Agent: s.Adapter.Name(), Dir: s.Dir, Conversation: s.Conversation, Base: s.Base,
-			Worktree: s.Worktree, Port: s.Port, Notes: s.Notes, Queue: s.Queue,
+			Worktree: s.Worktree, Repos: s.Repos, Port: s.Port, Notes: s.Notes, Queue: s.Queue,
 			// A hold is not kept: killed during one, a queue comes back as it was.
 			Paused: s.Paused && (m.hold == nil || !slices.Contains(m.hold.paused, s.ID)),
 		})
@@ -660,7 +676,7 @@ func waitHook(srv *ipc.Server) tea.Cmd {
 // counted from, or nothing when they are what is not committed.
 func (m *Model) reviewBase() string {
 	if s := m.current(); s != nil && !s.Uncommitted {
-		return s.Base
+		return s.ProjectBase()
 	}
 	return ""
 }
@@ -669,7 +685,7 @@ func (m *Model) reviewBase() string {
 // its commits are listed since in either view.
 func (m *Model) sessionBase() string {
 	if s := m.current(); s != nil {
-		return s.Base
+		return s.ProjectBase()
 	}
 	return ""
 }
@@ -691,8 +707,17 @@ func (m *Model) refresh() tea.Cmd {
 	// What an ignored directory, or one outside a repository, holds is only
 	// read while it is open.
 	ignored, open := m.showIgnored, m.tree().Open()
+	others := m.otherRepos()
 	return func() tea.Msg {
 		msg := refreshMsg{dir: dir, base: base, since: since, commit: commit}
+		if len(others) > 0 {
+			msg.counts = map[string]int{}
+			for _, r := range others {
+				if n, ok := git.Count(r.Dir, r.Base); ok {
+					msg.counts[r.Dir] = n
+				}
+			}
+		}
 		msg.files, msg.more, _ = git.Files(dir, open)
 		if ignored {
 			var more bool
@@ -744,7 +769,7 @@ func (m *Model) start(s *session.Session) tea.Cmd {
 		m.say(err.Error())
 		return nil
 	}
-	return waitOutput(s.ID, s.Term)
+	return tea.Batch(waitOutput(s.ID, s.Term), m.scanRepos(s))
 }
 
 // resize fits every agent's terminal to its pane.
@@ -766,6 +791,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focus = focusAgent
 	}
 	if m.focus == focusCommits && !m.showsLog() {
+		m.focus = focusAgent
+	}
+	// The repositories panel goes away with the session's last other one.
+	if m.focus == focusRepos && !m.showsRepos() {
 		m.focus = focusAgent
 	}
 	if m.anim != nil && !m.animating {
@@ -897,6 +926,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case tickMsg:
 		return tea.Batch(m.handleTick(time.Time(msg)), tick())
 
+	case repoMsg:
+		return m.applyRepo(msg)
+
+	case reposFoundMsg:
+		return m.applyReposFound(msg)
+
 	case refreshMsg:
 		m.refreshing = false
 		// A look at a project that is no longer on screen is of no use, and
@@ -907,7 +942,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		if s := m.current(); msg.lost && s != nil {
 			// A history that was rewritten took the starting point with it.
-			s.Base = ""
+			s.SetProjectBase("")
 			m.save()
 			m.say("the commit " + s.Name + " started from is gone: showing what is not committed")
 		}
@@ -1010,6 +1045,9 @@ func (m *Model) handleHook(ev ipc.Event) tea.Cmd {
 		}
 	}
 	cmds = append(cmds, whenReady(s, before))
+	if u.File != "" {
+		cmds = append(cmds, m.discover(s, u.File, now))
+	}
 	if u.File != "" && i == m.active {
 		cmds = append(cmds, m.refresh())
 	}
@@ -1100,6 +1138,10 @@ func (m *Model) applyRefresh(msg refreshMsg) {
 		}
 	}
 	m.changeCursor = max(min(m.changeCursor, len(m.changes)-1), 0)
+	m.repoCounts = msg.counts
+	if m.repoCounts != nil && msg.repo && msg.commit == "" {
+		m.repoCounts[msg.dir] = len(msg.changes)
+	}
 
 	// A file the agent changed that is no longer among the changes, as one
 	// it committed, has no diff to open: it is not unread any more.
@@ -1109,9 +1151,9 @@ func (m *Model) applyRefresh(msg refreshMsg) {
 		for _, c := range m.changes {
 			changed[c.Path] = true
 		}
-		for path := range s.Touched {
-			if !changed[path] && s.Unread(path) {
-				s.MarkRead(path, time.Now())
+		for key := range s.Touched {
+			if path, ok := s.In(msg.dir, key); ok && !changed[path] && s.Unread(key) {
+				s.MarkRead(key, time.Now())
 			}
 		}
 	}

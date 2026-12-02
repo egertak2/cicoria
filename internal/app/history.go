@@ -184,8 +184,23 @@ type touchedMsg struct {
 // session's work tree written since its turn started: what the agent wrote
 // through the shell, where its hooks name no file.
 func touchedSince(s *session.Session, start time.Time) tea.Cmd {
-	id, dir := s.ID, s.Dir
-	return func() tea.Msg { return touchedMsg{id, writtenSince(dir, start)} }
+	id, home, repos := s.ID, s.Dir, repoList(s)
+	return func() tea.Msg {
+		files := writtenSince(home, start)
+		// The other repositories name their files from their own top; the
+		// session knows them by their path from its directory.
+		for _, r := range repos[1:] {
+			for path, at := range writtenSince(r.Dir, start) {
+				if key, err := filepath.Rel(home, filepath.Join(r.Dir, path)); err == nil {
+					if files == nil {
+						files = map[string]time.Time{}
+					}
+					files[key] = at
+				}
+			}
+		}
+		return touchedMsg{id, files}
+	}
 }
 
 // writtenSince returns the changed files of the work tree of dir, relative
