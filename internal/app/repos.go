@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -140,6 +141,64 @@ func reposListed(top string, files, known []string) []session.Repo {
 		head, _ := git.Head(dir)
 		found = append(found, session.Repo{Dir: dir, Base: head})
 		known = append(known, dir)
+	}
+	return found
+}
+
+const (
+	// repoWalkEvery is how often the directory of the session on screen is
+	// walked for repositories not found yet, as one the agent cloned, or
+	// changed through the shell, deeper than the tree was opened.
+	repoWalkEvery = 30 * time.Second
+	// maxRepoWalk is the most folders a walk looks into, so that a session
+	// on a large directory stays quick.
+	maxRepoWalk = 2000
+)
+
+// walkDue reports whether the directory the files panel shows is to be
+// walked for repositories in this look, and if so records that it was.
+func (m *Model) walkDue(dir string, known []string) bool {
+	if known == nil {
+		return false
+	}
+	if m.walked == nil {
+		m.walked = map[string]time.Time{}
+	}
+	if time.Since(m.walked[dir]) < repoWalkEvery {
+		return false
+	}
+	m.walked[dir] = time.Now()
+	return true
+}
+
+// reposUnder walks top, breadth first and into at most limit folders, for
+// the repositories in it outside those known, with the commit each is on.
+// It does not go into a repository, nor into hidden folders or links.
+func reposUnder(top string, known []string, limit int) []session.Repo {
+	var found []session.Repo
+	queue := []string{top}
+	for seen := 0; len(queue) > 0 && seen < limit; seen++ {
+		dir := queue[0]
+		queue = queue[1:]
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			sub := filepath.Join(dir, e.Name())
+			if slices.Contains(known, sub) {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(sub, ".git")); err == nil {
+				head, _ := git.Head(sub)
+				found = append(found, session.Repo{Dir: sub, Base: head})
+				continue
+			}
+			queue = append(queue, sub)
+		}
 	}
 	return found
 }

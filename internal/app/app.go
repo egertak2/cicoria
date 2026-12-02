@@ -136,6 +136,9 @@ type Model struct {
 	// the session's own even while the changes are those of a repository
 	// inside it.
 	shownTree string
+	// walked is when each session directory was last walked for the
+	// repositories inside it.
+	walked map[string]time.Time
 	// homes is the top of the work tree of each session directory, or
 	// empty when it is in none.
 	homes   map[string]string
@@ -720,6 +723,7 @@ func (m *Model) refresh() tea.Cmd {
 	// read while it is open.
 	ignored, open := m.showIgnored, m.tree().Open()
 	others, known := m.otherRepos(), m.knownRepos()
+	walk := m.walkDue(tree, known)
 	return func() tea.Msg {
 		msg := refreshMsg{dir: dir, tree: tree, base: base, since: since, commit: commit}
 		if len(others) > 0 {
@@ -733,6 +737,13 @@ func (m *Model) refresh() tea.Cmd {
 		msg.files, msg.more, _ = git.Files(tree, open)
 		if known != nil {
 			msg.found = reposListed(tree, msg.files, known)
+		}
+		if walk {
+			for _, r := range reposUnder(tree, known, maxRepoWalk) {
+				if !slices.ContainsFunc(msg.found, func(f session.Repo) bool { return f.Dir == r.Dir }) {
+					msg.found = append(msg.found, r)
+				}
+			}
 		}
 		if ignored {
 			var more bool
@@ -1047,6 +1058,9 @@ func (m *Model) handleHook(ev ipc.Event) tea.Cmd {
 	var cmds []tea.Cmd
 	cmds = append(cmds, m.answer(s, u))
 	if u.TurnEnded {
+		// What the turn did through the shell, as cloning a repository or
+		// changing one not found yet, is looked for at once.
+		delete(m.walked, s.Dir)
 		cmds = append(cmds, m.trySend(s))
 		if inTurn && !isShell(s.Adapter) {
 			cmds = append(cmds, touchedSince(s, turnStart))

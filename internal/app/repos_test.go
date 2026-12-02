@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/henomis/cicoria/internal/agent"
+	"github.com/henomis/cicoria/internal/ipc"
 	"github.com/henomis/cicoria/internal/session"
 	"github.com/henomis/cicoria/internal/ui"
 )
@@ -314,5 +315,69 @@ func TestRepoFolderBold(t *testing.T) {
 	bold := func(line string) bool { return strings.Contains(line, "\x1b[1;") || strings.Contains(line, "\x1b[1m") }
 	if !bold(rows["clean/"]) || bold(rows["plain/"]) {
 		t.Errorf("clean: %q\nplain: %q", rows["clean/"], rows["plain/"])
+	}
+}
+
+// The walk finds the repositories deep in plain folders, without going
+// into a repository, a hidden folder, or past its limit.
+func TestReposUnder(t *testing.T) {
+	top := tempDir(t)
+	gitRepo(t, filepath.Join(top, "a", "b", "deep"))
+	gitRepo(t, filepath.Join(top, "r"))
+	gitRepo(t, filepath.Join(top, "r", "nested"))
+	gitRepo(t, filepath.Join(top, ".hidden", "x"))
+	gitRepo(t, filepath.Join(top, "known"))
+	write(t, filepath.Join(top, "plain", "f.txt"), "f\n")
+
+	got := []string{}
+	for _, r := range reposUnder(top, []string{filepath.Join(top, "known")}, maxRepoWalk) {
+		got = append(got, strings.TrimPrefix(r.Dir, top+"/"))
+		if r.Base == "" {
+			t.Errorf("%s found with no commit", r.Dir)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"a/b/deep", "r"}) {
+		t.Errorf("found %v", got)
+	}
+	// Looking into the top folder only finds what is right inside it.
+	shallow := []string{}
+	for _, r := range reposUnder(top, nil, 1) {
+		shallow = append(shallow, strings.TrimPrefix(r.Dir, top+"/"))
+	}
+	slices.Sort(shallow)
+	if !slices.Equal(shallow, []string{"known", "r"}) {
+		t.Errorf("into one folder: %v", shallow)
+	}
+}
+
+// A change made through the shell in a repository deep in plain folders,
+// never browsed, is not missed: the walk after the turn finds the
+// repository, and the closed folders above it say something changed.
+func TestDeepRepoNoticed(t *testing.T) {
+	m, s := historyModel(t)
+	m.trees = map[string]*ui.Tree{}
+	home := tempDir(t)
+	s.Dir = home
+	write(t, filepath.Join(home, "notes.md"), "notes\n")
+	looked(t, m)
+
+	lib := filepath.Join(home, "more", "deeper", "lib")
+	gitRepo(t, lib)
+	write(t, filepath.Join(lib, "made.go"), "package lib\n")
+	looked(t, m)
+	if s.RepoOf(lib) != "" {
+		t.Fatal("walked again before it was due")
+	}
+
+	// The end of the agent's turn walks again at the next look.
+	m.handleHook(ipc.Event{Session: s.ID, Payload: []byte(`{"hook_event_name":"Stop","last_assistant_message":"done"}`)})
+	looked(t, m)
+	if s.RepoOf(lib) != lib {
+		t.Fatalf("not found after the turn: %v", s.Repos)
+	}
+	looked(t, m)
+	if tails, text := rowTails(m); tails["more/"] != "•" {
+		t.Errorf("the folder above the change says nothing:\n%s", text)
 	}
 }

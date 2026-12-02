@@ -485,17 +485,23 @@ func (m *Model) renderFiles(r rect) []string {
 		}
 	}
 	markRepo(m.project(), m.changes)
-	var touched map[string]bool
+	// touched are the files the agent changed, and fresh the folders above
+	// those not read since, which stand out even while closed.
+	var touched, fresh map[string]bool
 	// The folder of each repository is bold and says how many files it
 	// changed and how many of those are unread; the one whose changes are
 	// shown stands out.
 	repos := map[string]string{}
 	shown := ""
 	if s := m.current(); s != nil {
-		touched = map[string]bool{}
+		touched, fresh = map[string]bool{}, map[string]bool{}
 		for key := range s.Touched {
 			if p, ok := m.inTree(s, key); ok {
 				touched[p] = true
+				for dir := p; len(s.Repos) > 0 && s.Unread(key) && strings.Contains(dir, "/"); {
+					dir = dir[:strings.LastIndex(dir, "/")]
+					fresh[dir] = true
+				}
 			}
 		}
 		for _, r := range s.Repos {
@@ -547,6 +553,8 @@ func (m *Model) renderFiles(r rect) []string {
 		switch {
 		case isRepo && row.Dir:
 			tail = info
+		case row.Dir && fresh[row.Path]:
+			tail = ui.Accent.Render("•")
 		case row.Dir && dirty[row.Path]:
 			tail = ui.Dim.Render("•")
 		default:
