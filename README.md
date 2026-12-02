@@ -142,13 +142,9 @@ Each session has 10 ports of its own, so that the dev servers of two worktrees d
 
 ### More than one repository
 
-A session can work in several git repositories: one agent that changes a service and the build that packages it, or a directory that holds the clones of one piece of work. When its agent changes a file in a repository other than the one of the session's directory, that repository joins the session, counted from the commit it was on then; `ctrl+a A` adds one by hand. With `scan_repos = true` in the settings, a session opened on a directory that is in no repository but holds some, such as the clones of one piece of work, has them from the start.
+A session opened on a directory that is in no git repository, such as one that holds the clones of one piece of work, works in the repositories inside it. The files panel shows the whole directory, and the folder of each repository says how many files it has changed and, after a `•`, how many of those you have not opened. The changes and commits panels follow the cursor of the files panel to the repository it is in, and the title of the changes panel names it: `Changes · api (3)`. While the cursor is in no repository, they show none. `s`, `ctrl+a h`, diffs and notes work on the repository shown.
 
-The files panel shows the session's directory, the repositories inside it included, and every repository marks its changes there. The changes and commits panels follow the cursor of the files panel to the repository it is in, and show none while it is in no repository; `s`, `ctrl+a h`, diffs and notes work on that repository.
-
-A session with more than one repository also has a repositories panel under the sessions: its own directory first, when that is a repository, then the others, each with how many files it has changed and, after a `•`, how many of those you have not opened. `enter` or a click on one inside the session's directory puts the cursor of the files panel on it; one outside it, which the tree does not hold, takes over the files panel until you pick another. `a` adds a repository and `x` takes one out of the session, leaving its files as they are; `ctrl+a R` goes to the panel.
-
-The agent works in the session's directory, so notes and `@` name a file of another repository by its path from there, such as `../build/Dockerfile:8`. Repositories are remembered with the session. The board, the timeline's commits and the web cockpit still look at the session's own directory only.
+A repository is found as the files panel lists its folder, as the cursor reaches it, or as the agent changes a file in it, and is remembered with the session, its changes counted from the commit it was on then. Inside a repository, the first folder with a `.git` on the way down is the repository: others nested in it, such as the checkouts of its dependencies, are not. Notes and `@` name a file by its path from the session's directory, as the agent finds it. A session opened on a directory in a repository works in that one only, as before. The board, the timeline's commits and the web cockpit still look at the session's own directory.
 
 ### Two sessions on screen
 
@@ -345,7 +341,6 @@ right_panel = true       # false opens with changes and the queue hidden; ctrl+a
 changes = "uncommitted"  # "session" opens on everything a session changed since it started
 ignored_files = true     # false opens with the files git ignores left out of the files panel
 close_on_exit = true     # false keeps a session whose agent has exited, to restart or close by hand
-scan_repos = false       # true takes the repositories right inside a session's directory, when it is in none, into the session
 animations = true        # ASCII art when cicoria opens and quits, and a session is created or closed
 agent_messages = true    # false gives agents no tools to message other sessions
 web_address = "0.0.0.0:0"  # where the web cockpit listens: every address, a free port; "127.0.0.1:0" keeps it to this machine

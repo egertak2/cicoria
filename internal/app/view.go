@@ -47,7 +47,7 @@ type layout struct {
 	// sessions, files, changes and queue are the side panels, borders
 	// included. queue is empty unless the session on screen has messages
 	// waiting.
-	sessions, repos, files, changes, log, queue rect
+	sessions, files, changes, log, queue rect
 	// meter is the brain fry meter, under the files; empty when hidden.
 	meter rect
 	// agentBox is the agent pane with its border; agent is the terminal
@@ -109,12 +109,7 @@ func (m *Model) layout() layout {
 	if l.left {
 		sessionsH := max(min(len(m.sessions)+2, l.body.h/2), 3)
 		l.sessions = rect{0, 0, left, sessionsH}
-		reposH := 0
-		if m.showsRepos() {
-			reposH = max(min(len(m.repoRows(m.current()))+2, l.body.h/4), 3)
-			l.repos = rect{0, sessionsH, left, reposH}
-		}
-		l.files = rect{0, sessionsH + reposH, left, l.body.h - sessionsH - reposH}
+		l.files = rect{0, sessionsH, left, l.body.h - sessionsH}
 		if m.cfg.Health.Meter && l.files.h >= meterH+3 {
 			l.files.h -= meterH
 			l.meter = rect{0, l.body.h - meterH, left, meterH}
@@ -245,11 +240,7 @@ func (m *Model) renderWorkspace(l layout) []string {
 	}
 	rows := agentRows
 	if l.left {
-		left := m.renderSessions(l.sessions)
-		if l.repos.h > 0 {
-			left = append(left, m.renderRepos(l.repos)...)
-		}
-		left = append(left, m.renderFiles(l.files)...)
+		left := append(m.renderSessions(l.sessions), m.renderFiles(l.files)...)
 		if l.meter.h > 0 {
 			left = append(left, m.renderMeter(l.meter)...)
 		}
@@ -495,12 +486,40 @@ func (m *Model) renderFiles(r rect) []string {
 	}
 	markRepo(m.project(), m.changes)
 	var touched map[string]bool
+	// The folder of each repository says how many files it changed and how
+	// many of those are unread; the one whose changes are shown stands out.
+	repos := map[string]string{}
+	shown := ""
 	if s := m.current(); s != nil {
 		touched = map[string]bool{}
 		for key := range s.Touched {
 			if p, ok := m.inTree(s, key); ok {
 				touched[p] = true
 			}
+		}
+		for _, r := range s.Repos {
+			rel, err := filepath.Rel(m.filesDir(), r.Dir)
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			p := filepath.ToSlash(rel)
+			if r.Dir == s.Shown {
+				shown = p
+			}
+			info := ""
+			if n := len(m.repoChanges[r.Dir]); n > 0 {
+				info = ui.Warn.Render(fmt.Sprint(n))
+			}
+			unread := 0
+			for key := range s.Touched {
+				if _, ok := s.In(r.Dir, key); ok && s.Unread(key) {
+					unread++
+				}
+			}
+			if unread > 0 {
+				info = strings.TrimSpace(info + " " + ui.Accent.Render(fmt.Sprintf("•%d", unread)))
+			}
+			repos[p] = info
 		}
 	}
 
@@ -523,18 +542,27 @@ func (m *Model) renderFiles(r rect) []string {
 		case row.Dir:
 			name = ui.Info.Render(name)
 		}
-		if row.Dir && dirty[row.Path] {
+		info, isRepo := repos[row.Path]
+		switch {
+		case isRepo && row.Dir:
+			tail = info
+		case row.Dir && dirty[row.Path]:
 			tail = ui.Dim.Render("•")
-		} else if mk, ok := marks[row.Path]; ok {
-			tail = mark(mk)
+		default:
+			if mk, ok := marks[row.Path]; ok {
+				tail = mark(mk)
+			}
 		}
 		if touched[row.Path] {
 			name = ui.Accent.Render(name)
 		}
+		if row.Dir && row.Path == shown {
+			name = ui.Accent.Bold(true).Render(ansi.Strip(name))
+		}
 
 		text := strings.Repeat(" ", row.Depth) + name
 		if tail != "" {
-			text = ui.Fit(text, inner-2) + " " + tail
+			text = ui.Fit(text, inner-1-ansi.StringWidth(tail)) + " " + tail
 		}
 		lines = append(lines, ui.Selected(text, inner, i == tree.Cursor, focused))
 	}
@@ -577,16 +605,27 @@ func (m *Model) renderChanges(r rect) []string {
 		lines = append(lines, ui.Selected(text, inner, i == m.changeCursor, focused))
 	}
 
-	title := "Changes"
+	// A session working in the repositories inside its directory names the
+	// one the cursor of the files panel is in.
+	title, outside := "Changes", false
+	if s := m.current(); s != nil && len(s.Repos) > 0 && m.spans(s) {
+		if p := m.project(); p != s.Dir {
+			title += " · " + filepath.Base(p)
+		} else {
+			title, outside = title+" · no repository", true
+		}
+	}
 	switch {
 	case m.loading:
 		lines = nil
+	case outside:
+		lines = []string{ui.Dim.Render(" not in a repository")}
 	case !m.repo:
 		lines = []string{ui.Dim.Render(" not a git repository")}
 	case len(m.changes) == 0:
 		lines = []string{ui.Dim.Render(" working tree clean")}
 	default:
-		title = fmt.Sprintf("Changes (%d)", len(m.changes))
+		title += fmt.Sprintf(" (%d)", len(m.changes))
 	}
 	// How many commits the changes span, when they are counted from where
 	// the session started, or the one commit they are narrowed to.
@@ -813,8 +852,6 @@ func (m *Model) panelHint() string {
 	switch m.focus {
 	case focusSessions:
 		return "enter go · , rename · r restart · x close · c new · esc back"
-	case focusRepos:
-		return "enter show · a add · x remove · esc back"
 	case focusFiles:
 		return "enter open · d diff · e edit · o open · @ mention · i ignored · esc back"
 	case focusChanges:

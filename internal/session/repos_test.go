@@ -21,55 +21,29 @@ import (
 	"github.com/henomis/cicoria/internal/agent"
 )
 
-// A file of a repository next to the session's directory is known by the
-// path the agent, working in the directory, would give it.
-func TestRepoBesideDir(t *testing.T) {
-	s := New("s1", "api", "/w/api", agent.NewClaude(nil))
-	now := time.Now()
-
-	if s.Touch("/w/lib/a.go", now) {
-		t.Fatal("a file of a repository the session does not have was recorded")
-	}
-	if !s.AddRepo("/w/lib", "abc") || s.AddRepo("/w/lib", "def") {
+// The files of the repositories inside a session's directory are known by
+// their path from it, and each is in the repository it is in, not in the
+// directory's own.
+func TestReposInDir(t *testing.T) {
+	s := New("s1", "cc", "/w/cc-1", agent.NewClaude(nil))
+	if !s.AddRepo("/w/cc-1/mq", "abc") || s.AddRepo("/w/cc-1/mq", "def") {
 		t.Fatal("adding a repository twice")
 	}
-	if !s.Touch("/w/lib/a.go", now) || !s.Touch("/w/api/b.go", now) {
-		t.Fatal("files of the session's repositories were not recorded")
-	}
-	if _, ok := s.Touched["../lib/a.go"]; !ok {
+	s.AddRepo("/w/cc-1/build", "")
+	now := time.Now()
+	s.Apply(agent.Update{File: "/w/cc-1/mq/src/x.erl"}, true, now)
+	s.Apply(agent.Update{File: "/w/cc-1/notes.md"}, true, now)
+	s.Apply(agent.Update{File: "/w/elsewhere/y.go"}, true, now)
+
+	if len(s.Touched) != 2 {
 		t.Errorf("touched: %v", s.Touched)
 	}
-	if got := s.Key("/w/lib", "a.go"); got != "../lib/a.go" {
-		t.Errorf("key of a file of the other repository: %q", got)
+	if got := s.Key("/w/cc-1/mq", "src/x.erl"); got != "mq/src/x.erl" {
+		t.Errorf("key of a file of mq: %q", got)
 	}
-	if got := s.Key("/w/api", "b.go"); got != "b.go" {
+	if got := s.Key("/w/cc-1", "notes.md"); got != "notes.md" {
 		t.Errorf("key of a file of the directory: %q", got)
 	}
-	if p, ok := s.In("/w/lib", "../lib/a.go"); !ok || p != "a.go" {
-		t.Errorf("in the other repository: %q %v", p, ok)
-	}
-	if _, ok := s.In("/w/api", "../lib/a.go"); ok {
-		t.Error("a file of the other repository counts as one of the directory")
-	}
-	if _, ok := s.In("/w/lib", "b.go"); ok {
-		t.Error("a file of the directory counts as one of the other repository")
-	}
-
-	note := Note{Path: s.Key("/w/lib", "a.go"), From: 3, To: 3, Text: "why?"}
-	if got := note.Where(); got != "../lib/a.go:3" {
-		t.Errorf("note names %q", got)
-	}
-}
-
-// A session opened on a directory that holds the repositories, and is none
-// itself, sees their files in the repository each is in, not in its own.
-func TestReposUnderDir(t *testing.T) {
-	s := New("s1", "cc", "/w/cc-1", agent.NewClaude(nil))
-	s.AddRepo("/w/cc-1/mq", "")
-	s.AddRepo("/w/cc-1/build", "")
-	s.Touch("/w/cc-1/mq/src/x.erl", time.Now())
-	s.Touch("/w/cc-1/notes.md", time.Now())
-
 	if p, ok := s.In("/w/cc-1/mq", "mq/src/x.erl"); !ok || p != "src/x.erl" {
 		t.Errorf("in mq: %q %v", p, ok)
 	}
@@ -88,50 +62,34 @@ func TestReposUnderDir(t *testing.T) {
 	if got := s.RepoOf("/w/cc-1/mqx/y"); got != "" {
 		t.Errorf("a sibling with a longer name is taken for mq: %q", got)
 	}
+
+	// A note names the file as the agent, working in the directory, does.
+	note := Note{Path: s.Key("/w/cc-1/mq", "src/x.erl"), From: 3, To: 3, Text: "why?"}
+	if got := note.Where(); got != "mq/src/x.erl:3" {
+		t.Errorf("note names %q", got)
+	}
 }
 
-// The side panels show the session's directory or one of its repositories,
-// each with the commit its changes are counted from.
+// The side panels show the changes of the directory or of one of its
+// repositories, each with the commit its changes are counted from.
 func TestShownRepo(t *testing.T) {
-	s := New("s1", "api", "/w/api", agent.NewClaude(nil))
-	s.Base = "base-api"
-	s.AddRepo("/w/lib", "base-lib")
+	s := New("s1", "cc", "/w/cc-1", agent.NewClaude(nil))
+	s.Base = "base-dir"
+	s.AddRepo("/w/cc-1/lib", "base-lib")
 
-	if s.Project() != "/w/api" || s.ProjectBase() != "base-api" {
+	if s.Project() != "/w/cc-1" || s.ProjectBase() != "base-dir" {
 		t.Errorf("shows %q from %q", s.Project(), s.ProjectBase())
 	}
-	s.Shown = "/w/lib"
-	if s.Project() != "/w/lib" || s.ProjectBase() != "base-lib" {
+	s.Shown = "/w/cc-1/lib"
+	if s.Project() != "/w/cc-1/lib" || s.ProjectBase() != "base-lib" {
 		t.Errorf("shows %q from %q", s.Project(), s.ProjectBase())
 	}
 	s.SetProjectBase("new-lib")
-	if s.Repos[0].Base != "new-lib" || s.Base != "base-api" {
+	if s.Repos[0].Base != "new-lib" || s.Base != "base-dir" {
 		t.Errorf("rebased the wrong one: %v, %q", s.Repos, s.Base)
 	}
 	s.Shown = "/w/gone"
-	if s.Project() != "/w/api" {
+	if s.Project() != "/w/cc-1" {
 		t.Errorf("a repository the session does not have is shown: %q", s.Project())
-	}
-}
-
-// Removing a repository forgets what the agent changed in it, and the side
-// panels go back to the directory.
-func TestRemoveRepo(t *testing.T) {
-	s := New("s1", "api", "/w/api", agent.NewClaude(nil))
-	s.AddRepo("/w/lib", "")
-	now := time.Now()
-	s.Touch("/w/lib/a.go", now)
-	s.Touch("/w/api/b.go", now)
-	s.Shown = "/w/lib"
-	if s.UnreadCount() != 2 {
-		t.Fatalf("unread: %d", s.UnreadCount())
-	}
-
-	s.RemoveRepo("/w/lib")
-	if len(s.Repos) != 0 || s.Shown != "" || s.Project() != "/w/api" {
-		t.Errorf("after removing: %v, shown %q", s.Repos, s.Shown)
-	}
-	if s.UnreadCount() != 1 {
-		t.Errorf("unread after removing: %d, %v", s.UnreadCount(), s.Touched)
 	}
 }

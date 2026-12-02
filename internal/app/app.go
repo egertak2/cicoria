@@ -63,7 +63,6 @@ type focus int
 const (
 	focusAgent focus = iota
 	focusSessions
-	focusRepos
 	focusFiles
 	focusChanges
 	focusCommits
@@ -129,22 +128,17 @@ type Model struct {
 	// of the session on screen; shown is the directory they were read from.
 	sessionCursor int
 	sessionTop    int
-	// repoCursor is the row of the repositories panel under the cursor, and
-	// repoChanges the changed files of each repository of the session on
-	// screen, by its directory, when it has more than one.
-	repoCursor  int
-	repoTop     int
+	// repoChanges is the changed files of each repository of the session
+	// on screen, by its directory, when it works in the repositories inside
+	// its directory.
 	repoChanges map[string][]git.Change
 	// shownTree is the directory the files panel was read from, which is
 	// the session's own even while the changes are those of a repository
 	// inside it.
 	shownTree string
 	// homes is the top of the work tree of each session directory, or
-	// empty when it is in none, as learnt while looking for repositories.
-	homes map[string]string
-	// scanned holds the sessions whose directory was looked into for
-	// repositories in this run, by ID.
-	scanned map[string]bool
+	// empty when it is in none.
+	homes   map[string]string
 	trees   map[string]*ui.Tree
 	shown   string
 	loading bool
@@ -334,8 +328,10 @@ type (
 		// tree is the directory the files were read from.
 		tree string
 		// others are the changed files of the other repositories of the
-		// session, by directory, when it has more than one.
+		// session, by directory, and found the repositories newly seen in
+		// the tree, when it works in those inside its directory.
 		others map[string][]git.Change
+		found  []session.Repo
 	}
 	// submitMsg is the time to press enter on a message that was pasted to
 	// an agent.
@@ -499,17 +495,12 @@ func (m *Model) project() string {
 }
 
 // filesDir returns the directory the files panel shows: the session's own,
-// whose tree holds the repositories inside it, or the one of its
-// repositories outside it picked in the repositories panel.
+// whose tree holds the repositories inside it.
 func (m *Model) filesDir() string {
-	s := m.current()
-	if s == nil {
-		return m.dir
+	if s := m.current(); s != nil {
+		return s.Dir
 	}
-	if s.Browse != "" && s.RepoOf(s.Browse) == s.Browse {
-		return s.Browse
-	}
-	return s.Dir
+	return m.dir
 }
 
 // tree returns the file tree of the directory the files panel shows. Each
@@ -728,7 +719,7 @@ func (m *Model) refresh() tea.Cmd {
 	// What an ignored directory, or one outside a repository, holds is only
 	// read while it is open.
 	ignored, open := m.showIgnored, m.tree().Open()
-	others := m.otherRepos()
+	others, known := m.otherRepos(), m.knownRepos()
 	return func() tea.Msg {
 		msg := refreshMsg{dir: dir, tree: tree, base: base, since: since, commit: commit}
 		if len(others) > 0 {
@@ -740,6 +731,9 @@ func (m *Model) refresh() tea.Cmd {
 			}
 		}
 		msg.files, msg.more, _ = git.Files(tree, open)
+		if known != nil {
+			msg.found = reposListed(tree, msg.files, known)
+		}
 		if ignored {
 			var more bool
 			msg.ignored, more = git.Ignored(tree, open)
@@ -790,7 +784,7 @@ func (m *Model) start(s *session.Session) tea.Cmd {
 		m.say(err.Error())
 		return nil
 	}
-	return tea.Batch(waitOutput(s.ID, s.Term), m.scanRepos(s))
+	return waitOutput(s.ID, s.Term)
 }
 
 // resize fits every agent's terminal to its pane.
@@ -812,10 +806,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focus = focusAgent
 	}
 	if m.focus == focusCommits && !m.showsLog() {
-		m.focus = focusAgent
-	}
-	// The repositories panel goes away with the session's last other one.
-	if m.focus == focusRepos && !m.showsRepos() {
 		m.focus = focusAgent
 	}
 	if m.anim != nil && !m.animating {
@@ -950,9 +940,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case repoMsg:
 		return m.applyRepo(msg)
 
-	case reposFoundMsg:
-		return m.applyReposFound(msg)
-
 	case refreshMsg:
 		m.refreshing = false
 		// A look at a project that is no longer on screen is of no use, and
@@ -1067,7 +1054,7 @@ func (m *Model) handleHook(ev ipc.Event) tea.Cmd {
 	}
 	cmds = append(cmds, whenReady(s, before))
 	if u.File != "" {
-		cmds = append(cmds, m.discover(s, u.File, now))
+		cmds = append(cmds, m.discover(s, u.File))
 	}
 	if u.File != "" && i == m.active {
 		cmds = append(cmds, m.refresh())
@@ -1182,8 +1169,17 @@ func (m *Model) applyRefresh(msg refreshMsg) tea.Cmd {
 			}
 		}
 	}
+	if s := m.current(); s != nil && len(msg.found) > 0 {
+		added := false
+		for _, r := range msg.found {
+			added = s.AddRepo(r.Dir, r.Base) || added
+		}
+		if added {
+			m.save()
+		}
+	}
 	if first {
-		return m.syncTree()
+		return m.followTree()
 	}
 	return nil
 }

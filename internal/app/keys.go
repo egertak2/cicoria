@@ -154,8 +154,6 @@ func (m *Model) handleKey(k tea.KeyPressMsg) tea.Cmd {
 	switch m.focus {
 	case focusSessions:
 		return m.sessionsKey(key)
-	case focusRepos:
-		return m.reposKey(key)
 	case focusFiles:
 		return m.filesKey(key)
 	case focusChanges:
@@ -180,11 +178,7 @@ func (m *Model) panelKey(key string) bool {
 		l := m.layout()
 		var round []focus
 		if l.left {
-			round = append(round, focusSessions)
-			if l.repos.h > 0 {
-				round = append(round, focusRepos)
-			}
-			round = append(round, focusFiles)
+			round = append(round, focusSessions, focusFiles)
 		}
 		if l.right {
 			round = append(round, focusChanges)
@@ -444,12 +438,6 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			cmd := m.switchTo(row)
 			m.focus = focusSessions
 			return cmd
-		}
-
-	case l.repos.contains(x, y):
-		if row := m.repoTop + y - l.repos.y - 1; isClick && row >= 0 && row < len(m.repoRows(m.current())) && y > l.repos.y && y < l.repos.y+l.repos.h-1 {
-			m.focus = focusRepos
-			return m.showRepo(row)
 		}
 
 	case l.meter.contains(x, y):

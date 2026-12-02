@@ -273,12 +273,6 @@ func Changed(dir, base string) ([]Change, bool) {
 	return changes, true
 }
 
-// Count returns how many files Changed lists.
-func Count(dir, base string) (int, bool) {
-	changes, ok := Changed(dir, base)
-	return len(changes), ok
-}
-
 // count fills in the line counts of changes taken against a commit, or two,
 // and makes their paths relative to dir, sorted.
 func count(dir, root string, changes []Change, against []string) {

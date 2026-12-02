@@ -25,19 +25,27 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/henomis/cicoria/internal/agent"
 	"github.com/henomis/cicoria/internal/session"
 	"github.com/henomis/cicoria/internal/ui"
 )
 
-// gitRepo makes a repository with one commit at dir.
+// write writes a file, and the folders it is in.
+func write(t *testing.T, file, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// gitRepo makes a repository at dir, of what is there and a README, in one
+// commit.
 func gitRepo(t *testing.T, dir string) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "README"), []byte("hi\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, filepath.Join(dir, "README"), "hi\n")
 	for _, args := range [][]string{
 		{"init", "-q", "-b", "main"},
 		{"add", "."},
@@ -49,19 +57,14 @@ func gitRepo(t *testing.T, dir string) {
 	}
 }
 
-// discovered runs the look for the repository of a file the agent changed,
-// as a hook would start it, and applies what it found.
-func discovered(t *testing.T, m *Model, s *session.Session, file string) {
+// edited writes a file as the agent would, and runs the look for its
+// repository a hook would start.
+func edited(t *testing.T, m *Model, s *session.Session, file string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	write(t, file, "x\n")
 	now := time.Now()
-	s.Touch(file, now)
-	if cmd := m.discover(s, file, now); cmd != nil {
+	s.Apply(agent.Update{File: file}, true, now)
+	if cmd := m.discover(s, file); cmd != nil {
 		m.applyRepo(cmd().(repoMsg))
 	}
 }
@@ -101,61 +104,78 @@ func cursorOn(t *testing.T, m *Model, path string) {
 	t.Fatalf("no row %q in %v", path, m.tree().Rows())
 }
 
-// A session on a directory that holds the repositories of a ticket, and is
-// none itself, picks them up as its agent changes files in them. The files
-// panel shows the directory, and the changes follow its cursor to the
-// repository it is in, or show none outside them.
-func TestReposOfASession(t *testing.T) {
-	m, s := historyModel(t)
-	m.trees = map[string]*ui.Tree{}
-	home, err := filepath.EvalSymlinks(t.TempDir())
+// opened opens the folder of the files panel at a path.
+func opened(t *testing.T, m *Model, path string) {
+	t.Helper()
+	cursorOn(t, m, path)
+	m.tree().SetOpen(true)
+	looked(t, m)
+}
+
+// rowTails returns the text at the right edge of each row of the files
+// panel, by the name on the row.
+func rowTails(m *Model) (map[string]string, string) {
+	text := ansi.Strip(strings.Join(m.renderFiles(rect{w: 40, h: 20}), "\n"))
+	tails := map[string]string{}
+	for _, line := range strings.Split(text, "\n") {
+		inner := strings.Trim(line, "│")
+		name, tail, _ := strings.Cut(strings.TrimLeft(inner, " ▸▾"), "  ")
+		tails[name] = strings.TrimSpace(tail)
+	}
+	return tails, text
+}
+
+// tempDir returns a temporary directory with its links resolved, so that
+// paths compare equal to what git reports.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+// A session on a directory that holds the repositories of a ticket, and is
+// none itself, finds them as the tree lists them. The files panel shows the
+// directory, each repository's folder with its changes, and the changes
+// follow its cursor to the repository it is in, or show none outside them.
+func TestReposOfASession(t *testing.T) {
+	m, s := historyModel(t)
+	m.trees = map[string]*ui.Tree{}
+	home := tempDir(t)
 	s.Dir = home
 	mq, build := filepath.Join(home, "mq"), filepath.Join(home, "build")
+	write(t, filepath.Join(mq, ".gitignore"), "_build/\n")
 	gitRepo(t, mq)
 	gitRepo(t, build)
+	write(t, filepath.Join(home, "notes.md"), "notes\n")
 
-	discovered(t, m, s, filepath.Join(mq, "src", "x.erl"))
-	discovered(t, m, s, filepath.Join(build, "Dockerfile"))
-	discovered(t, m, s, filepath.Join(mq, "src", "y.erl"))
-	discovered(t, m, s, filepath.Join(home, "notes.md"))
+	// The tree lists both: they are found before anything happens in them,
+	// and the cursor, on the first row, shows that one's changes.
+	looked(t, m)
 	got := []string{}
 	for _, r := range s.Repos {
 		got = append(got, filepath.Base(r.Dir))
 		if r.Base == "" {
-			t.Errorf("%s joined with no commit to count from", r.Dir)
+			t.Errorf("%s found with no commit to count from", r.Dir)
 		}
 	}
-	if !slices.Equal(got, []string{"mq", "build"}) {
+	if !slices.Equal(got, []string{"build", "mq"}) {
 		t.Fatalf("repositories: %v", got)
 	}
-	if !m.showsRepos() {
-		t.Fatal("no repositories panel")
-	}
-	// The directory, in no repository, is not listed.
-	rows := []string{}
-	for _, r := range m.repoRows(s) {
-		rows = append(rows, filepath.Base(r.Dir))
-	}
-	if !slices.Equal(rows, []string{"mq", "build"}) {
-		t.Fatalf("rows %v", rows)
+	if m.project() != build {
+		t.Errorf("cursor on %q, changes of %q", m.tree().Selected().Path, m.project())
 	}
 
-	// The files panel shows the whole directory; the changes go where its
-	// cursor goes.
-	looked(t, m)
-	if m.filesDir() != home {
-		t.Fatalf("files of %q", m.filesDir())
-	}
-	cursorOn(t, m, "build")
-	if m.project() != build {
-		t.Errorf("on build/, changes of %q", m.project())
-	}
+	edited(t, m, s, filepath.Join(mq, "src", "x.erl"))
+	edited(t, m, s, filepath.Join(mq, "src", "y.erl"))
+	edited(t, m, s, filepath.Join(build, "Dockerfile"))
+
 	cursorOn(t, m, "notes.md")
-	if m.project() != home || m.repo {
-		t.Errorf("outside the repositories, changes of %q (repo %v)", m.project(), m.repo)
+	changes := ansi.Strip(strings.Join(m.renderChanges(rect{w: 40, h: 6}), "\n"))
+	if m.project() != home || !strings.Contains(changes, "Changes · no repository") || !strings.Contains(changes, "not in a repository") {
+		t.Errorf("outside the repositories, changes of %q:\n%s", m.project(), changes)
 	}
 	cursorOn(t, m, "mq")
 	if m.project() != mq {
@@ -168,80 +188,55 @@ func TestReposOfASession(t *testing.T) {
 	if !slices.Equal(paths, []string{"src/x.erl", "src/y.erl"}) {
 		t.Errorf("changes of mq: %v", paths)
 	}
-	if !s.Unread(s.Key(m.project(), "src/x.erl")) {
-		t.Error("a file the agent changed in mq is not unread")
-	}
-	if len(m.repoChanges[build]) != 1 || len(m.repoChanges[mq]) != 2 {
-		t.Errorf("changes by repository: %v", m.repoChanges)
+	if changes := ansi.Strip(strings.Join(m.renderChanges(rect{w: 40, h: 6}), "\n")); !strings.Contains(changes, "Changes · mq (2)") {
+		t.Errorf("changes panel:\n%s", changes)
 	}
 
-	// Inside mq, a file of the tree opens, and diffs, as a file of mq.
-	m.tree().SetOpen(true)
-	looked(t, m)
-	cursorOn(t, m, "mq/src")
-	m.tree().SetOpen(true)
-	looked(t, m)
+	// Each repository's folder says what it changed and what is unread.
+	tails, text := rowTails(m)
+	if tails["mq/"] != "2 •2" || tails["build/"] != "1 •1" || tails["notes.md"] != "" {
+		t.Errorf("files panel:\n%s", text)
+	}
+
+	// Inside mq, a file of the tree opens, and diffs, as a file of mq, and
+	// reading it counts.
+	opened(t, m, "mq")
+	opened(t, m, "mq/src")
 	cursorOn(t, m, "mq/src/x.erl")
 	if p := m.fromTree("mq/src/x.erl"); p != "src/x.erl" {
 		t.Errorf("from the tree: %q", p)
-	}
-	files := ansi.Strip(strings.Join(m.renderFiles(rect{w: 40, h: 12}), "\n"))
-	// Every repository marks its changes in the tree, the one shown or not.
-	marked := map[string]string{}
-	for _, line := range strings.Split(files, "\n") {
-		if f := strings.Fields(strings.Trim(line, "│")); len(f) >= 2 {
-			marked[f[len(f)-2]] = f[len(f)-1]
-		}
-	}
-	if marked["x.erl"] != "?" || marked["build/"] != "•" || marked["mq/"] != "•" || !strings.Contains(files, "Files · "+filepath.Base(home)) {
-		t.Errorf("files panel:\n%s", files)
 	}
 	m.focus = focusFiles
 	m.filesKey("d")
 	if m.mode != modeView || m.view.dir != mq || m.view.path != "src/x.erl" {
 		t.Fatalf("d opened %q in %q", m.view.path, m.view.dir)
 	}
-	if s.Unread(s.Key(mq, "src/x.erl")) {
-		t.Error("opening the diff did not read it")
-	}
 	if key := s.Key(m.view.dir, m.view.path); key != filepath.Join("mq", "src", "x.erl") {
 		t.Errorf("note key %q", key)
 	}
 	m.closeView()
-
-	m.width, m.height = 140, 40
-	if l := m.layout(); l.repos.h != 4 || l.files.y != l.repos.y+l.repos.h {
-		t.Errorf("repositories panel at %+v, files at %+v", l.repos, l.files)
-	}
-	text := ansi.Strip(strings.Join(m.renderRepos(rect{w: 30, h: 4}), "\n"))
-	for _, want := range []string{"mq", "build", "•1"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("repositories panel lacks %q:\n%s", want, text)
-		}
+	if tails, text := rowTails(m); tails["mq/"] != "2 •1" {
+		t.Errorf("after reading x.erl:\n%s", text)
 	}
 
-	// Picking build in the repositories panel puts the cursor on it.
-	m.showRepo(1)
+	// The checkouts of mq's dependencies, nested in it, are not
+	// repositories of the session.
+	gitRepo(t, filepath.Join(mq, "_build", "lib", "dep"))
 	looked(t, m)
-	if m.project() != build || m.tree().Selected().Path != "build" {
-		t.Errorf("picked build: changes of %q, cursor on %q", m.project(), m.tree().Selected().Path)
+	opened(t, m, "mq/_build")
+	opened(t, m, "mq/_build/lib")
+	cursorOn(t, m, "mq/_build/lib/dep")
+	if len(s.Repos) != 2 || m.project() != mq {
+		t.Errorf("in a dependency: %v, changes of %q", s.Repos, m.project())
 	}
 
-	// A repository outside the directory, which the tree does not hold,
-	// takes over the files panel when picked.
-	away := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-lib")
-	gitRepo(t, away)
-	t.Cleanup(func() { _ = os.RemoveAll(away) })
-	discovered(t, m, s, filepath.Join(away, "lib.go"))
-	m.showRepo(2)
-	looked(t, m)
-	if m.filesDir() != away || m.project() != away {
-		t.Errorf("picked %s: files of %q, changes of %q", away, m.filesDir(), m.project())
-	}
-	m.showRepo(0)
-	looked(t, m)
-	if m.filesDir() != home || m.project() != mq || m.tree().Selected().Path != "mq" {
-		t.Errorf("picked mq: files of %q, changes of %q, cursor on %q", m.filesDir(), m.project(), m.tree().Selected().Path)
+	// A repository deeper down, in a folder not opened yet, is found when
+	// the agent changes a file in it.
+	deep := filepath.Join(home, "more", "lib")
+	gitRepo(t, deep)
+	edited(t, m, s, filepath.Join(deep, "a.go"))
+	if s.RepoOf(filepath.Join(deep, "a.go")) != deep {
+		t.Errorf("not found from an edit: %v", s.Repos)
 	}
 
 	// The repositories are remembered.
@@ -250,100 +245,48 @@ func TestReposOfASession(t *testing.T) {
 	if err != nil || len(st.Sessions) != 1 || len(st.Sessions[0].Repos) != 3 {
 		t.Errorf("saved: %+v, %v", st.Sessions, err)
 	}
-
-	// Taking build out leaves the cursor, and the changes, where they are.
-	m.removeRepo(1)
-	if m.confirm == nil {
-		t.Fatal("removing a repository does not ask")
-	}
-	m.confirm.yes()
-	if len(s.Repos) != 2 || m.project() != mq {
-		t.Errorf("after removing build: %v, shows %q", s.Repos, m.project())
-	}
 }
 
-// A session in a repository does not take that repository, or the files
-// outside any, for another one.
-func TestNoRepoForOwnFiles(t *testing.T) {
-	m, s := historyModel(t)
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.trees = map[string]*ui.Tree{}
-	gitRepo(t, filepath.Join(dir, "api"))
-	s.Dir = filepath.Join(dir, "api")
-
-	discovered(t, m, s, filepath.Join(s.Dir, "main.go"))
-	discovered(t, m, s, filepath.Join(dir, "scratch", "notes.md"))
-	if len(s.Repos) != 0 {
-		t.Errorf("repositories: %v", s.Repos)
-	}
-	// Once the session's own repository is known, its files are not looked
-	// up again.
-	if cmd := m.discover(s, filepath.Join(s.Dir, "other.go"), time.Now()); cmd != nil {
-		t.Error("a file of the session's own repository is looked up again")
-	}
-
-	// A directory that is a repository heads the panel, and stays shown.
-	lib := filepath.Join(dir, "lib")
-	gitRepo(t, lib)
-	discovered(t, m, s, filepath.Join(lib, "a.go"))
-	rows := m.repoRows(s)
-	if len(rows) != 2 || rows[0].Dir != s.Dir || rows[1].Dir != lib || m.project() != s.Dir {
-		t.Errorf("rows %v, shows %q", rows, m.project())
-	}
-}
-
-// A session opened on a directory that holds repositories, and is in none,
-// has them from the start, and shows the first.
-func TestReposFoundInDir(t *testing.T) {
+// The cursor finds a repository the tree has not listed yet on its way down,
+// as when a folder is opened before the look that would list it.
+func TestRepoFoundByCursor(t *testing.T) {
 	m, s := historyModel(t)
 	m.trees = map[string]*ui.Tree{}
-	home, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	home := tempDir(t)
 	s.Dir = home
-	gitRepo(t, filepath.Join(home, "cybus-mq-build"))
-	gitRepo(t, filepath.Join(home, "cybus-mq"))
-	if err := os.MkdirAll(filepath.Join(home, "perf"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Without the setting, only whether the directory is in a repository is
-	// looked at.
-	if msg := m.scanRepos(s)().(reposFoundMsg); msg.home != "" || len(msg.repos) != 0 {
-		t.Fatalf("with scan_repos off: %+v", msg)
-	}
-	m.scanned = nil
-	m.cfg.ScanRepos = true
-	m.applyReposFound(m.scanRepos(s)().(reposFoundMsg))
-	got := []string{}
-	for _, r := range s.Repos {
-		got = append(got, filepath.Base(r.Dir))
-	}
-	if !slices.Equal(got, []string{"cybus-mq", "cybus-mq-build"}) {
-		t.Fatalf("repositories: %v", got)
-	}
-	// The cursor of the files panel starts on the first repository.
 	looked(t, m)
-	if m.project() != filepath.Join(home, "cybus-mq") {
-		t.Errorf("shows %q", m.project())
-	}
-	// Once a run: a restart of the agent does not look again.
-	if m.scanRepos(s) != nil {
-		t.Error("looked into the directory twice")
-	}
-	// The next run finds the same ones, and shows the first again.
-	s.Shown = ""
-	m.applyReposFound(reposFoundMsg{id: s.ID, repos: reposIn(home)})
-	if len(s.Repos) != 2 || m.project() != filepath.Join(home, "cybus-mq") {
-		t.Errorf("next run: %v, shows %q", s.Repos, m.project())
-	}
+	lib := filepath.Join(home, "lib")
+	gitRepo(t, lib)
+	m.tree().SetFiles([]string{"lib/"}, nil)
 
-	// A directory in a repository has no repositories of its own.
-	if got := reposIn(filepath.Join(home, "cybus-mq")); got != nil {
-		t.Errorf("inside a repository: %v", got)
+	cursorOn(t, m, "lib")
+	if m.project() != lib || s.RepoOf(lib) != lib {
+		t.Errorf("changes of %q, repositories %v", m.project(), s.Repos)
+	}
+}
+
+// A session on a directory in a repository works in that one only, as
+// before: nothing nested is looked for, and the panels look as they did.
+func TestRepoDirAsBefore(t *testing.T) {
+	m, s := historyModel(t)
+	m.trees = map[string]*ui.Tree{}
+	dir := filepath.Join(tempDir(t), "api")
+	write(t, filepath.Join(dir, ".gitignore"), "vendor/\n")
+	gitRepo(t, dir)
+	gitRepo(t, filepath.Join(dir, "vendor", "lib"))
+	s.Dir = dir
+
+	edited(t, m, s, filepath.Join(dir, "main.go"))
+	edited(t, m, s, filepath.Join(dir, "vendor", "lib", "a.go"))
+	m.showIgnored = true
+	looked(t, m)
+	opened(t, m, "vendor")
+	cursorOn(t, m, "vendor/lib")
+	if len(s.Repos) != 0 || m.project() != dir {
+		t.Errorf("repositories %v, changes of %q", s.Repos, m.project())
+	}
+	changes := ansi.Strip(strings.Join(m.renderChanges(rect{w: 40, h: 6}), "\n"))
+	if !strings.Contains(changes, "Changes (1)") {
+		t.Errorf("changes panel:\n%s", changes)
 	}
 }

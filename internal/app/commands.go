@@ -71,8 +71,6 @@ func init() {
 		{"z", "Hold: pause queues, notifications and the web cockpit", (*Model).startHold, false},
 		{"v", "Web cockpit: share sessions with a phone or a browser…", (*Model).askWeb, false},
 		{"s", "Focus sessions", func(m *Model) tea.Cmd { return m.setFocus(focusSessions) }, false},
-		{"R", "Focus the repositories of the session", func(m *Model) tea.Cmd { return m.setFocus(focusRepos) }, false},
-		{"A", "Add a repository to the session…", (*Model).askAddRepo, false},
 		{"f", "Focus files", func(m *Model) tea.Cmd { return m.setFocus(focusFiles) }, false},
 		{"g", "Focus changes", func(m *Model) tea.Cmd { return m.setFocus(focusChanges) }, false},
 		{"l", "Focus commits", func(m *Model) tea.Cmd { return m.setFocus(focusCommits) }, false},
@@ -304,16 +302,9 @@ func (m *Model) setFocus(f focus) tea.Cmd {
 		}
 		return nil
 	}
-	if f == focusRepos && !m.showsRepos() {
-		m.say("this session works in one repository: " + m.cfg.Prefix + " A adds another")
-		return nil
-	}
 	m.focus = f
 	if f == focusSessions {
 		m.sessionCursor = m.active
-	}
-	if f == focusRepos {
-		m.repoCursor = m.shownRepo()
 	}
 	return nil
 }

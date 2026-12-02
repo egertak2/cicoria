@@ -615,8 +615,8 @@ func TestLogAndCommits(t *testing.T) {
 	}
 }
 
-// Count tells as many files as Status lists, in both views.
-func TestCount(t *testing.T) {
+// Changed lists the files Status lists, in both views.
+func TestChanged(t *testing.T) {
 	dir := repo(t)
 	base, _ := Head(dir)
 	writeFile(t, dir, "kept.txt", "one\ntwo\nthree\nfour\n")
@@ -630,12 +630,17 @@ func TestCount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n, ok := Count(dir, b)
-		if !ok || n != len(changes) {
-			t.Errorf("base %q: count %d, status %d: %v", b, n, len(changes), changes)
+		got, ok := Changed(dir, b)
+		if !ok || len(got) != len(changes) {
+			t.Fatalf("base %q: changed %v, status %v", b, got, changes)
+		}
+		for i := range got {
+			if got[i].Path != changes[i].Path || got[i].Mark() != changes[i].Mark() {
+				t.Errorf("base %q: changed %v, status %v", b, got[i], changes[i])
+			}
 		}
 	}
-	if _, ok := Count(t.TempDir(), ""); ok {
-		t.Error("a count outside a repository")
+	if _, ok := Changed(t.TempDir(), ""); ok {
+		t.Error("changes outside a repository")
 	}
 }

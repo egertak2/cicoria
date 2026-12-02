@@ -53,10 +53,6 @@ type Config struct {
 	// CloseOnExit closes a session when its agent's process ends. Without
 	// it the session stays, to be restarted or closed by hand.
 	CloseOnExit bool `toml:"close_on_exit"`
-	// ScanRepos takes the git repositories right inside the directory of a
-	// session, when that directory is in none itself, into the session as
-	// its agent starts, such as the clones of one piece of work in a folder.
-	ScanRepos bool `toml:"scan_repos"`
 	// Animations enables the ASCII art that plays when cicoria opens and
 	// quits and when a session is created or closed.
 	Animations bool `toml:"animations"`

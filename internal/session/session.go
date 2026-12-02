@@ -58,18 +58,14 @@ type Session struct {
 	// Port is the first of the ports the session has to itself, or 0 when
 	// it has none.
 	Port int
-	// Repos are the other git repositories the session works in, next to
-	// the one of Dir: those its agent changed files in, and those the user
-	// added. Each counts its changes from the commit it was on then.
+	// Repos are the git repositories inside Dir, when Dir is in none
+	// itself: found as the files panel and the agent reach them, each
+	// counted from the commit it was on then.
 	Repos []Repo
 	// Shown is the directory whose changes and commits the side panels
-	// show: Dir, or the top of one of Repos. Empty means Dir. It is not
-	// remembered.
+	// show: the one of Repos the cursor of the files panel is in, or empty
+	// for Dir. It is not remembered.
 	Shown string
-	// Browse is the one of Repos outside Dir whose files the files panel
-	// shows, picked in the repositories panel. Empty means Dir, whose tree
-	// holds the others. It is not remembered.
-	Browse string
 	// Uncommitted narrows the changes shown to what is not committed. It
 	// starts as the settings say.
 	Uncommitted bool
@@ -136,8 +132,7 @@ type Session struct {
 	lastOutput time.Time
 }
 
-// Repo is a git repository a session works in besides the one of its
-// directory.
+// Repo is a git repository inside the directory of a session.
 type Repo struct {
 	// Dir is the top of the repository's work tree.
 	Dir string `json:"dir"`
@@ -363,39 +358,14 @@ func (s *Session) Apply(u agent.Update, active bool, now time.Time) {
 		s.Conversation = u.Conversation
 	}
 	if u.File != "" {
-		s.Touch(u.File, now)
-	}
-}
-
-// Touch records that the agent changed a file, given by its absolute path,
-// when it is in the session's directory or in one of its repositories. It
-// reports whether it was.
-func (s *Session) Touch(file string, at time.Time) bool {
-	key, ok := s.keyOf(file)
-	if ok && at.After(s.Touched[key]) {
-		s.Touched[key] = at
-	}
-	return ok
-}
-
-// keyOf returns the name a file, given by its absolute path, is known by in
-// Touched, Read and Notes: its path relative to Dir. A file of one of Repos
-// outside Dir has a path that climbs out of it, as the agent, working in
-// Dir, would name it.
-func (s *Session) keyOf(file string) (string, bool) {
-	if rel, err := filepath.Rel(s.Dir, file); err == nil && filepath.IsLocal(rel) {
-		return rel, true
-	}
-	if repo := s.RepoOf(file); repo != "" {
-		if rel, err := filepath.Rel(s.Dir, file); err == nil {
-			return rel, true
+		if rel, err := filepath.Rel(s.Dir, u.File); err == nil && filepath.IsLocal(rel) {
+			s.Touched[rel] = now
 		}
 	}
-	return "", false
 }
 
-// Key returns the name of a file in Touched, Read and Notes, given by its
-// path relative to dir: Dir, or the top of one of Repos.
+// Key returns the name of a file in Touched, Read and Notes, its path from
+// Dir, given by its path relative to dir: Dir, or the top of one of Repos.
 func (s *Session) Key(dir, path string) string {
 	if dir == s.Dir || dir == "" {
 		return path
@@ -422,7 +392,7 @@ func (s *Session) In(dir, key string) (string, bool) {
 }
 
 // RepoOf returns the top of the one of Repos a file, given by its absolute
-// path, is in, the deepest when they nest, or nothing.
+// path, is in, or nothing.
 func (s *Session) RepoOf(file string) string {
 	best := ""
 	for _, r := range s.Repos {
@@ -441,32 +411,6 @@ func (s *Session) AddRepo(dir, base string) bool {
 	}
 	s.Repos = append(s.Repos, Repo{Dir: dir, Base: base})
 	return true
-}
-
-// RemoveRepo drops one of Repos, and what is known of the files the agent
-// changed in it. The side panels go back to Dir when they showed it.
-func (s *Session) RemoveRepo(dir string) {
-	i := slices.IndexFunc(s.Repos, func(r Repo) bool { return r.Dir == dir })
-	if i < 0 {
-		return
-	}
-	var gone []string
-	for key := range s.Touched {
-		if s.RepoOf(filepath.Join(s.Dir, key)) == dir {
-			gone = append(gone, key)
-		}
-	}
-	for _, key := range gone {
-		delete(s.Touched, key)
-		delete(s.Read, key)
-	}
-	s.Repos = slices.Delete(s.Repos, i, i+1)
-	if s.Shown == dir {
-		s.Shown = ""
-	}
-	if s.Browse == dir {
-		s.Browse = ""
-	}
 }
 
 // Project returns the directory the side panels show for the session: Dir,
