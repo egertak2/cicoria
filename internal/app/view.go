@@ -486,8 +486,9 @@ func (m *Model) renderFiles(r rect) []string {
 	}
 	markRepo(m.project(), m.changes)
 	var touched map[string]bool
-	// The folder of each repository says how many files it changed and how
-	// many of those are unread; the one whose changes are shown stands out.
+	// The folder of each repository is bold and says how many files it
+	// changed and how many of those are unread; the one whose changes are
+	// shown stands out.
 	repos := map[string]string{}
 	shown := ""
 	if s := m.current(); s != nil {
@@ -556,8 +557,13 @@ func (m *Model) renderFiles(r rect) []string {
 		if touched[row.Path] {
 			name = ui.Accent.Render(name)
 		}
-		if row.Dir && row.Path == shown {
+		// A repository's folder is bold, changed or not; the one whose
+		// changes are shown also stands out in colour.
+		switch {
+		case row.Dir && row.Path == shown:
 			name = ui.Accent.Bold(true).Render(ansi.Strip(name))
+		case row.Dir && isRepo:
+			name = ui.Info.Bold(true).Render(ansi.Strip(name))
 		}
 
 		text := strings.Repeat(" ", row.Depth) + name

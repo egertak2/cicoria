@@ -290,3 +290,29 @@ func TestRepoDirAsBefore(t *testing.T) {
 		t.Errorf("changes panel:\n%s", changes)
 	}
 }
+
+// The folder of a repository is bold, before anything changed in it; a
+// plain folder is not.
+func TestRepoFolderBold(t *testing.T) {
+	m, s := historyModel(t)
+	m.trees = map[string]*ui.Tree{}
+	home := tempDir(t)
+	s.Dir = home
+	gitRepo(t, filepath.Join(home, "clean"))
+	write(t, filepath.Join(home, "plain", "a.txt"), "a\n")
+	looked(t, m)
+	cursorOn(t, m, "plain")
+
+	rows := map[string]string{}
+	for _, line := range m.renderFiles(rect{w: 40, h: 6}) {
+		for _, name := range []string{"clean/", "plain/"} {
+			if strings.Contains(ansi.Strip(line), name) {
+				rows[name] = line
+			}
+		}
+	}
+	bold := func(line string) bool { return strings.Contains(line, "\x1b[1;") || strings.Contains(line, "\x1b[1m") }
+	if !bold(rows["clean/"]) || bold(rows["plain/"]) {
+		t.Errorf("clean: %q\nplain: %q", rows["clean/"], rows["plain/"])
+	}
+}
